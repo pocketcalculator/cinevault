@@ -23,7 +23,7 @@ docker compose up --build -d
 docker compose logs -f
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The Next.js container serves both the frontend and server API; Compose starts a separate MongoDB container and waits for it to be ready. Only the app port is published, bound to loopback. Compose overrides `MONGODB_URI` with `mongodb://mongo:27017`; `MONGODB_DATABASE` and `MONGODB_COLLECTION` still come from `.env.local`. The MongoDB container has no authentication and must not be exposed to untrusted networks.
+Open [http://localhost:3000](http://localhost:3000) on the desktop, or `http://<desktop-LAN-IP>:3000` from a phone on the same trusted network. The Next.js container serves both the frontend and server API; Compose starts a separate MongoDB container and waits for it to be ready. Only the app port is published, on all IPv4 interfaces. Restrict port 3000 to your trusted LAN using the host firewall; do not enable router port forwarding. The app has no authentication, so anyone who can reach it can access the catalog and trigger paid AI requests. Compose overrides `MONGODB_URI` with `mongodb://mongo:27017`; `MONGODB_DATABASE` and `MONGODB_COLLECTION` still come from `.env.local`. The MongoDB container has no authentication and must not be exposed to untrusted networks.
 
 The database is stored in the `mongo-data` Docker volume and survives container rebuilds and `docker compose down`. Back it up separately. **Do not use `docker compose down -v` unless you intend to delete the catalog.** This volume starts empty; an existing native MongoDB catalog is not automatically imported.
 
@@ -85,14 +85,14 @@ Without Azure OpenAI, use the direct title actions described below; the catalog 
 
 ### Find and add a film
 
-1. In **Chat**, enter a title, ask a film question, or attach a cover photo using the paperclip and select **Send**.
+1. In **Chat**, enter a title, ask a film question, or use the camera button to photograph a cover (the rear camera is requested on supported phones). The paperclip lets you choose an existing photo. Preview, retake, or remove the photo, then select **Send**.
 2. If there are multiple matches, select the correct film and original release year. A single match opens automatically.
 3. Review the film details and select at least one format: **DVD**, **Blu-ray**, **VHS**, or **Digital**. You can select more than one.
 4. Select **Confirm add**. AI suggestions and typed confirmations never save a film automatically.
 
 For a direct search without conversational AI, enter only the title and select **Find as film title** or **Check my catalog**. These buttons do not interpret questions. If Azure blocks a legitimate title or question, edit the input to the title alone and use a direct action. Details may still attempt AI plot or award extraction, with fallbacks if unavailable.
 
-For a cover, attach one JPEG, PNG, or WebP image up to 5 MB; convert HEIC first. Front and back covers can work if the title and format are legible. The image is resized and re-encoded in the browser before upload. Text sent alongside the image appears in chat but is not used to identify it. AI may suggest a format, but it can misread or guess the title or format, even for blank images: **review both before saving**. Multi-film compilations are not identified as collections; add their films individually.
+For a cover, choose one JPEG, PNG, WebP, HEIC, or HEIF photo up to 20 MB and 50 megapixels. HEIC/HEIF decoding depends on your browser; if unsupported, export as JPEG or select your phone's Most Compatible camera format and retake. Front and back covers can work if the title and format are legible. The browser applies image orientation, resizes to at most 1600 pixels on the longest side, and re-encodes as JPEG for the preview and upload (up to 5 MB). Preparation is local; nothing is uploaded until **Send**. Canceling a retake keeps the previous attachment and draft. Text sent alongside the image appears in chat but is not used to identify it. AI may suggest a format, but it can misread or guess the title or format, even for blank images: **review both before saving**. Multi-film compilations are not identified as collections; add their films individually.
 
 ### Manage your catalog
 
@@ -163,7 +163,7 @@ npm run test:e2e
 
 ## Hosting
 
-The included Compose setup is intended for local use: it binds the app to loopback and keeps MongoDB on the Compose network. Native `npm run dev` and `npm start` also bind to loopback. `127.0.0.1` inside a container refers to that container, not the host.
+The included Compose setup is intended for a trusted LAN: it publishes the app on all IPv4 interfaces and keeps MongoDB on the Compose network. To restrict Docker access to the desktop again, change the app port mapping to `127.0.0.1:3000:3000` and recreate the app container. Native `npm run dev` and `npm start` bind to loopback. `127.0.0.1` inside a container refers to that container, not the host.
 
 Before exposing the app remotely, add authentication and authorization or restrict access through a properly secured private network, implement rate limiting, protect runtime secrets, and use HTTPS. Secure MongoDB separately; do not expose an unauthenticated database to the network. Same-origin checks are not authentication; verify their behavior behind an HTTPS-terminating proxy. The single fixed library and in-memory sessions are not designed for multiple users or instances.
 

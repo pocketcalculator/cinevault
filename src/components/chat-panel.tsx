@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import Image from "next/image";
 import { api } from "@/lib/client-api";
-import { prepareCover, validateCover } from "@/lib/cover-image";
+import { prepareCover } from "@/lib/cover-image";
 import type { ChatReply } from "@/lib/chat-types";
 import FilmDetails from "./film-details";
 import { incompleteSearchWarning } from "@/lib/catalog-filters";
@@ -38,15 +38,36 @@ export default function ChatPanel({ onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [activeReply, setActiveReply] = useState<ChatReply | null>(null);
-  const [cover, setCover] = useState<File | null>(null);
+  const [cover, setCover] = useState<{ name: string; image: Blob } | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [preview, setPreview] = useState("");
   const log = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const working = busy || preparing;
 
   function clearCover() {
     setCover(null);
     setPreview("");
     if (fileInput.current) fileInput.current.value = "";
+    if (cameraInput.current) cameraInput.current.value = "";
+  }
+
+  async function chooseCover(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || working) return;
+    setError("");
+    setPreparing(true);
+    try {
+      const image = await prepareCover(file);
+      setCover({ name: file.name, image });
+      setPreview(URL.createObjectURL(image));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Choose a valid cover photo.");
+    } finally {
+      setPreparing(false);
+    }
   }
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
@@ -55,7 +76,7 @@ export default function ChatPanel({ onSaved }: {
   }, [messages, busy]);
 
   async function send(action: Record<string, unknown>, userText?: string) {
-    if (busy) return;
+    if (working) return;
     setBusy(true);
     setError("");
     setActiveReply(null);
@@ -91,7 +112,7 @@ export default function ChatPanel({ onSaved }: {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const message = draft.trim();
-    if (busy || (!message && !cover)) return;
+    if (working || (!message && !cover)) return;
     if (cover) {
       void identify(message);
       return;
@@ -102,19 +123,19 @@ export default function ChatPanel({ onSaved }: {
 
   function directTitle(action: "lookup" | "ownership") {
     const title = draft.trim();
-    if (!title || busy) return;
+    if (!title || working) return;
     clearCover();
     setDraft("");
     void send({ action, title }, `${action === "lookup" ? "Find film" : "Check my catalog"}: ${title}`);
   }
 
   async function identify(message: string) {
-    if (!cover || busy) return;
+    if (!cover || working) return;
     setBusy(true);
     setError("");
     setActiveReply(null);
     try {
-      const image = await prepareCover(cover);
+      const image = cover.image;
       const identified = await api<{ title: string; format: Format | null }>("/api/movies/identify", {
         method: "POST", headers: { "Content-Type": image.type }, body: image,
       });
@@ -143,7 +164,7 @@ export default function ChatPanel({ onSaved }: {
     <section className="panel chat-panel" aria-label="Movie chat">
       <div className="section-heading">
         <div><p className="eyebrow">Your collection, in conversation</p><h2>Talk film.</h2></div>
-        <button className="secondary" disabled={busy} onClick={() => void send({ action: "reset" })}>New chat</button>
+        <button className="secondary" disabled={working} onClick={() => void send({ action: "reset" })}>New chat</button>
       </div>
       <p className="small muted">
         Try: Do I own Interstellar? Or: Show 90s sci-fi in my catalog with major wins. Chat uses paid Azure AI and sends your messages and relevant film/catalog results to Azure.
@@ -172,7 +193,7 @@ export default function ChatPanel({ onSaved }: {
                   <li key={movie.tmdbId}>
                     <button
                       className="secondary"
-                      disabled={busy || activeReply !== message.reply}
+                      disabled={working || activeReply !== message.reply}
                       onClick={() => void send({ action: "select", tmdbId: movie.tmdbId }, `Review ${movie.title} (${movie.year ?? "year unknown"}).`)}
                     >
                       {movie.title} ({movie.year ?? "year unknown"})
@@ -188,7 +209,7 @@ export default function ChatPanel({ onSaved }: {
                 {message.reply.saved ? (
                   <p className="notice success">In your catalog{message.reply.movie.formats?.length ? `: ${message.reply.movie.formats.map((format) => FORMAT_LABELS[format]).join(", ")}` : "; format not recorded"}. Update formats in My catalog.</p>
                 ) : message.reply.confirmationId && (
-                  <ReviewFormats reply={message.reply} disabled={busy || activeReply !== message.reply} onConfirm={(formats) =>
+                  <ReviewFormats reply={message.reply} disabled={working || activeReply !== message.reply} onConfirm={(formats) =>
                     void send({ action: "confirm", confirmationId: message.reply.confirmationId, formats }, `Confirm add ${message.reply.movie!.title} (${message.reply.movie!.year ?? "year unknown"}).`)
                   } />
                 )}
@@ -198,51 +219,52 @@ export default function ChatPanel({ onSaved }: {
         ))}
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
+      {preparing && <p className="working" role="status">Preparing your photo on this device. Nothing is uploaded until Send.</p>}
       {busy && <p className="working" role="status">Checking your film request...</p>}
-      <form className="search-form" onSubmit={submit}>
+      <form className="search-form chat-form" onSubmit={submit}>
         <label htmlFor="chat-message">Message CineVault</label>
         <div className="chat-composer">
           {cover && preview && (
             <div className="chat-attachment">
               <Image className="cover-preview" src={preview} alt="Chat cover photo preview" width={64} height={64} unoptimized />
               <span>{cover.name}</span>
-              <button type="button" className="secondary" disabled={busy} onClick={clearCover}>Remove attachment</button>
+              <button type="button" className="secondary" disabled={working} onClick={() => cameraInput.current?.click()}>Retake photo</button>
+              <button type="button" className="secondary" disabled={working} onClick={clearCover}>Remove attachment</button>
             </div>
           )}
           <div className="chat-composer-row">
             <input
-              ref={fileInput} id="chat-cover" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} hidden
-              onChange={(event) => {
-                const file = event.target.files?.[0] ?? null;
-                setError("");
-                try {
-                  if (file) validateCover(file);
-                  setCover(file);
-                  setPreview(file ? URL.createObjectURL(file) : "");
-                } catch (error) {
-                  clearCover();
-                  setError(error instanceof Error ? error.message : "Choose a valid cover photo.");
-                }
-              }}
+              ref={fileInput} id="chat-cover" type="file" accept="image/*" disabled={working} hidden
+              onChange={(event) => void chooseCover(event)}
             />
-            <button type="button" className="attach-button" aria-label="Attach cover photo" aria-describedby={cover ? "chat-cover-help" : undefined} title="Attach cover photo" disabled={busy} onClick={() => fileInput.current?.click()}>
+            <input
+              ref={cameraInput} id="chat-camera" type="file" accept="image/*" capture="environment" disabled={working} hidden
+              onChange={(event) => void chooseCover(event)}
+            />
+            <button type="button" className="attach-button" aria-label="Take cover photo" title="Take cover photo" disabled={working} onClick={() => cameraInput.current?.click()}>
+              <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 4h-4L8 7H3v13h18V7h-5z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
+            <button type="button" className="attach-button" aria-label="Attach cover photo" aria-describedby={cover ? "chat-cover-help" : undefined} title="Attach cover photo" disabled={working} onClick={() => fileInput.current?.click()}>
               <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M21.4 11.6 12 21a6 6 0 0 1-8.5-8.5l9.9-9.9a4 4 0 0 1 5.7 5.7l-9.9 9.9a2 2 0 0 1-2.8-2.8l9.2-9.2" />
               </svg>
             </button>
-            <input id="chat-message" value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={1000} disabled={busy} autoComplete="off" placeholder="Ask about a film or attach a cover..." />
-            <button disabled={busy || (!draft.trim() && !cover)} type="submit" aria-label="Send message">Send</button>
+            <input id="chat-message" value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={1000} disabled={working} autoComplete="off" placeholder="Ask about a film or attach a cover..." />
+            <button disabled={working || (!draft.trim() && !cover)} type="submit" aria-label="Send message">Send</button>
           </div>
         </div>
         {cover && (
           <p id="chat-cover-help" className="small muted">
-            One JPEG, PNG, or WebP up to 5 MB; convert HEIC first. The photo is resized and sent to Azure when you send, not saved in your catalog; Azure retention policies apply.
+            Photos up to 20 MB and 50 megapixels are prepared locally as JPEG; HEIC/HEIF requires browser support. The photo is sent to Azure only when you send, not saved in your catalog; Azure retention policies apply.
             AI can misidentify covers, so check the title and year. Text is shown in chat but not used to identify the photo. Direct title actions remove the attachment.
           </p>
         )}
         <div className="direct-title-actions">
-          <button className="secondary" disabled={busy || !draft.trim()} type="button" onClick={() => directTitle("lookup")}>Find as film title</button>
-          <button className="secondary" disabled={busy || !draft.trim()} type="button" onClick={() => directTitle("ownership")}>Check my catalog</button>
+          <button className="secondary" disabled={working || !draft.trim()} type="button" onClick={() => directTitle("lookup")}>Find as film title</button>
+          <button className="secondary" disabled={working || !draft.trim()} type="button" onClick={() => directTitle("ownership")}>Check my catalog</button>
         </div>
       </form>
     </section>

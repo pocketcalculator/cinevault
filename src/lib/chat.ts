@@ -395,15 +395,27 @@ export async function handleChat(input: ChatRequest): Promise<ChatReply> {
       return reply(session, text);
     }
     if (input.action === "cover" || input.action === "lookup") {
-      session.matches = (await searchMovies(input.title)).slice(0, 20);
-      const subject = input.action === "cover" ? `AI suggests "${input.title}" from the cover; verify the title and year` : `Search results for "${input.title}"`;
+      let title = input.title;
+      session.matches = (await searchMovies(title)).slice(0, 20);
+      if (input.action === "cover" && !session.matches.length) {
+        // Keep exact matches intact; retry only explicit packaging suffixes from cover recognition.
+        const cleaned = title
+          .replace(/\s*\((?:front|back|rear)\s+cover\)\s*$/iu, "")
+          .replace(/\s+(?:DVD|Blu[ -]?ray|VHS)(?:\s+Edition)?(?:\s+with\s+(?:Special|Bonus)\s+Features)?\s*$/iu, "")
+          .trim();
+        if (cleaned && cleaned !== title) {
+          title = cleaned;
+          session.matches = (await searchMovies(title)).slice(0, 20);
+        }
+      }
+      const subject = input.action === "cover" ? `AI suggests "${title}" from the cover; verify the title and year` : `Search results for "${title}"`;
       const reviewed = session.matches.length === 1 ? await reviewMovie(session, session.matches[0].tmdbId) : null;
       const text = reviewed
         ? `${subject}. ${reviewText(reviewed)}`
         : session.matches.length ? `${subject}. Choose the correct film and release year below; nothing has been saved.`
           : `${subject}, but TMDB found no matches. Try typing a corrected title.`;
       session.turns.push([
-        { role: "user", content: `${input.action === "cover" ? "A cover photo suggested the title" : "The user searched for the title"}: ${input.title}` },
+        { role: "user", content: `${input.action === "cover" ? "A cover photo suggested the title" : "The user searched for the title"}: ${title}` },
         { role: "assistant", content: `${text}\nTMDB candidates: ${JSON.stringify(session.matches)}` },
       ]);
       return reply(session, text, reviewed?.movie ?? null, reviewed?.saved ?? false);

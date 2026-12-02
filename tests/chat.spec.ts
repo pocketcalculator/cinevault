@@ -177,6 +177,116 @@ test("removing an attachment preserves the draft and sends no photo", async ({ p
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("phone camera supports preview, canceled retakes and large originals without uploading before Send", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 600 });
+  let uploads = 0;
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.route("**/api/movies/identify", (route) => {
+    uploads++;
+    expect(route.request().headers()["content-type"]).toBe("image/jpeg");
+    expect(route.request().postDataBuffer()!.length).toBeLessThan(5 * 1024 * 1024);
+    return route.fulfill({ json: { title: "The Archive" } });
+  });
+  await page.route("**/api/chat", (route) => route.fulfill({ json: base }));
+  await page.goto("/");
+  await expect(page.locator("#chat-camera")).toHaveAttribute("capture", "environment");
+  await expect(page.locator("#chat-cover")).not.toHaveAttribute("capture");
+  const draft = page.getByRole("textbox", { name: "Message CineVault" });
+  await draft.fill("What is this film?");
+  const photo = {
+    name: "phone-cover.png", mimeType: "image/png",
+    buffer: Buffer.concat([
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+      Buffer.alloc(6 * 1024 * 1024),
+    ]),
+  };
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Take cover photo", exact: true }).click();
+  await (await chooserPromise).setFiles(photo);
+  const preview = page.getByAltText("Chat cover photo preview");
+  await expect(preview).toBeVisible();
+  const originalPreview = await preview.getAttribute("src");
+  const retake = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Retake photo" }).click();
+  await (await retake).setFiles([]);
+  await expect(preview).toHaveAttribute("src", originalPreview!);
+  await expect(draft).toHaveValue("What is this film?");
+  expect(uploads).toBe(0);
+  const replace = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Retake photo" }).click();
+  await (await replace).setFiles({ ...photo, name: "retaken-cover.png" });
+  await expect(page.getByText("retaken-cover.png", { exact: true })).toBeVisible();
+  await expect(preview).not.toHaveAttribute("src", originalPreview!);
+  await page.setViewportSize({ width: 320, height: 380 });
+  await draft.focus();
+  const send = page.getByRole("button", { name: "Send message" });
+  await expect(send).toBeInViewport();
+  expect(await send.evaluate((button) => button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(uploads).toBe(0);
+  await send.click();
+  await expect(page.getByRole("log").getByText("Which release year?")).toBeVisible();
+  expect(uploads).toBe(1);
+});
+
+test("unsupported HEIC offers a local fallback and preserves the draft without uploading", async ({ page }) => {
+  let uploads = 0;
+  await page.addInitScript(() => {
+    window.createImageBitmap = async () => { throw new Error("Unsupported"); };
+    HTMLImageElement.prototype.decode = async () => { throw new Error("Unsupported"); };
+  });
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.route("**/api/movies/identify", (route) => {
+    uploads++;
+    return route.abort();
+  });
+  await page.goto("/");
+  const draft = page.getByRole("textbox", { name: "Message CineVault" });
+  await draft.fill("Keep my film question");
+  await page.locator("#chat-camera").setInputFiles({
+    name: "phone.heic", mimeType: "image/heic", buffer: Buffer.from("unsupported-heic"),
+  });
+  const error = page.getByRole("alert").filter({ hasText: "Your browser could not open this photo" });
+  await expect(error).toContainText("export it as JPEG");
+  await expect(error).toContainText("Most Compatible");
+  await expect(draft).toHaveValue("Keep my film question");
+  await expect(page.getByAltText("Chat cover photo preview")).toHaveCount(0);
+  expect(uploads).toBe(0);
+});
+
+test("portrait EXIF rotation is applied to both the prepared preview and upload", async ({ page }) => {
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.route("**/api/movies/identify", async (route) => {
+    const dimensions = await page.evaluate(async (bytes) => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }));
+      const size = { width: bitmap.width, height: bitmap.height };
+      bitmap.close();
+      return size;
+    }, Array.from(route.request().postDataBuffer()!));
+    expect(dimensions).toEqual({ width: 20, height: 40 });
+    await route.fulfill({ json: { title: "The Archive" } });
+  });
+  await page.route("**/api/chat", (route) => route.fulfill({ json: base }));
+  await page.goto("/");
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 40;
+    canvas.height = 20;
+    return canvas.toDataURL("image/jpeg").split(",")[1];
+  });
+  const original = Buffer.from(jpeg, "base64");
+  const orientation = Buffer.from("ffe1002245786966000049492a0008000000010012010300010000000600000000000000", "hex");
+  await page.locator("#chat-camera").setInputFiles({
+    name: "portrait.jpg", mimeType: "image/jpeg",
+    buffer: Buffer.concat([original.subarray(0, 2), orientation, original.subarray(2)]),
+  });
+  const preview = page.getByAltText("Chat cover photo preview");
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([20, 40]);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByRole("log").getByText("Which release year?")).toBeVisible();
+});
+
 for (const kind of ["question", "cover"] as const) test(`a single ${kind} result opens details without saving`, async ({ page }) => {
   const actions: string[] = [];
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));

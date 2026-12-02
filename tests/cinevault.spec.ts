@@ -267,9 +267,9 @@ test("cover errors preserve direct title search and do not save or search automa
   await page.goto("/");
   const input = page.locator("#chat-cover");
   await input.setInputFiles({
-    name: "too-large.png", mimeType: "image/png", buffer: Buffer.alloc(5 * 1024 * 1024 + 1),
+    name: "too-large.png", mimeType: "image/png", buffer: Buffer.alloc(20 * 1024 * 1024 + 1),
   });
-  await expect(page.getByRole("alert").filter({ hasText: "5 MB or smaller" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "20 MB or smaller" })).toBeVisible();
   expect(identifications).toBe(0);
   await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
   await input.setInputFiles({

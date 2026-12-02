@@ -13,11 +13,12 @@ vi.mock("@/lib/movies", () => ({
   searchMovies: vi.fn(),
   searchMoviesByPeople: vi.fn(),
 }));
-import { POST } from "./route";
 import { listCatalog, findCatalogMovie, saveMovie } from "@/lib/catalog";
 import { getMovie, getPosterPath, searchMovies, searchMoviesByPeople } from "@/lib/movies";
 import type { ChatReply } from "@/lib/chat-types";
 import type { Movie } from "@/lib/types";
+
+let POST: typeof import("./route").POST;
 
 const film: Movie = {
   tmdbId: 1, title: "The Archive", originalTitle: "L'Archive", year: 1999,
@@ -61,7 +62,8 @@ async function beginReview() {
 }
 
 describe("chat orchestration and confirmation", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.resetModules();
     vi.resetAllMocks();
     vi.stubEnv("AZURE_OPENAI_ENDPOINT", "https://test-resource.services.ai.azure.com/openai/v1/");
     vi.stubEnv("AZURE_OPENAI_API_KEY", "secret-test-key");
@@ -75,6 +77,7 @@ describe("chat orchestration and confirmation", () => {
     vi.mocked(getPosterPath).mockResolvedValue(null);
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => modelText()));
     vi.spyOn(console, "error").mockImplementation(() => {});
+    ({ POST } = await import("./route"));
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -474,6 +477,71 @@ describe("chat orchestration and confirmation", () => {
     if (action === "cover") expect(result.text).toContain("verify the title and year");
     expect(saveMovie).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("retries a packaging-heavy rear-cover title and reviews Slap Shot without saving", async () => {
+    const title = "Slap Shot DVD Edition with Special Features (rear cover)";
+    const slapShot = { ...film, title: "Slap Shot", originalTitle: "Slap Shot", year: 1977 };
+    vi.mocked(searchMovies).mockResolvedValueOnce([]).mockResolvedValueOnce([slapShot]);
+    vi.mocked(getMovie).mockResolvedValueOnce(slapShot);
+    const result = await chat({ action: "cover", title, format: "dvd" });
+    expect(vi.mocked(searchMovies).mock.calls).toEqual([[title], ["Slap Shot"]]);
+    expect(result.movie).toEqual(slapShot);
+    expect(result.text).toContain('AI suggests "Slap Shot"');
+    expect(result.text).not.toContain("Special Features");
+    expect(result.confirmationId).toEqual(expect.any(String));
+    expect(result.suggestedFormat).toBe("dvd");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(saveMovie).not.toHaveBeenCalled();
+    await chat({ action: "message", sessionId: result.sessionId, message: "Tell me about this movie" });
+    const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string);
+    expect(JSON.stringify(body.input)).toContain("Slap Shot");
+    expect(JSON.stringify(body.input)).not.toContain("DVD Edition");
+  });
+
+  it.each([
+    ["The Archive Blu-ray Edition with Bonus Features (back cover)", "The Archive"],
+    ["The Archive VHS (front cover)", "The Archive"],
+    ["Slap Shot 2: Breaking the Ice DVD", "Slap Shot 2: Breaking the Ice"],
+    ["The Archive (rear cover)", "The Archive"],
+  ])("retries only the packaging suffix in %s", async (title, cleaned) => {
+    vi.mocked(searchMovies).mockResolvedValueOnce([]).mockResolvedValueOnce(matches);
+    const result = await chat({ action: "cover", title });
+    expect(vi.mocked(searchMovies).mock.calls).toEqual([[title], [cleaned]]);
+    expect(result.matches).toEqual(matches);
+    expect(result.movie).toBeNull();
+    expect(result.confirmationId).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(saveMovie).not.toHaveBeenCalled();
+  });
+
+  it("does not strip a packaging-like suffix when the original title has matches", async () => {
+    const title = "The Archive DVD";
+    await chat({ action: "cover", title });
+    expect(searchMovies).toHaveBeenCalledExactlyOnceWith(title);
+  });
+
+  it.each([
+    ["lookup", "The Archive DVD Edition"],
+    ["cover", "Slap Shot 2: Breaking the Ice"],
+    ["cover", "(rear cover)"],
+  ] as const)("does not broaden an unsuccessful %s search for %s", async (action, title) => {
+    vi.mocked(searchMovies).mockResolvedValue([]);
+    const result = await chat({ action, title });
+    expect(searchMovies).toHaveBeenCalledExactlyOnceWith(title);
+    expect(result.text).toContain("TMDB found no matches");
+    expect(result.confirmationId).toBeNull();
+  });
+
+  it("stops after one unsuccessful packaging retry without inventing a film", async () => {
+    vi.mocked(searchMovies).mockResolvedValue([]);
+    const result = await chat({ action: "cover", title: "Unknown Film DVD Edition (rear cover)" });
+    expect(vi.mocked(searchMovies).mock.calls).toEqual([["Unknown Film DVD Edition (rear cover)"], ["Unknown Film"]]);
+    expect(result.text).toContain("TMDB found no matches");
+    expect(result.matches).toEqual([]);
+    expect(result.confirmationId).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(saveMovie).not.toHaveBeenCalled();
   });
 
   it("shows a saved single match without generating details or offering a save", async () => {
