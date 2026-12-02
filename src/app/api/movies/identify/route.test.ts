@@ -15,7 +15,7 @@ function request(body: BodyInit = png, headers: Record<string, string> = {}) {
   } as RequestInit);
 }
 
-function azureResult(result: unknown = { status: "identified", title: " The Archive " }) {
+function azureResult(result: unknown = { status: "identified", title: " The Archive ", format: "dvd" }) {
   return Response.json({
     status: "completed",
     output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }],
@@ -36,11 +36,11 @@ describe("cover identification", () => {
     vi.restoreAllMocks();
   });
 
-  it("sends a single nonstored Azure request and returns only the normalized title", async () => {
+  it("sends a single nonstored Azure request and returns a normalized title and suggested format", async () => {
     const response = await POST(request());
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ title: "The Archive" });
+    expect(await response.json()).toEqual({ title: "The Archive", format: "dvd" });
     expect(fetch).toHaveBeenCalledTimes(1);
     const [url, options] = vi.mocked(fetch).mock.calls[0];
     expect(String(url)).toBe(`${endpoint}responses`);
@@ -129,18 +129,24 @@ describe("cover identification", () => {
   });
 
   it.each(["unreadable", "ambiguous"])("does not treat an %s result as a title", async (status) => {
-    vi.mocked(fetch).mockResolvedValue(azureResult({ status, title: null }));
+    vi.mocked(fetch).mockResolvedValue(azureResult({ status, title: null, format: null }));
     expect((await POST(request())).status).toBe(422);
   });
 
   it.each([
-    { status: "identified", title: null },
-    { status: "identified", title: "x".repeat(201) },
-    { status: "identified", title: "Title\nInjected" },
-    { status: "invented", title: "Film" },
+    { status: "identified", title: null, format: null },
+    { status: "identified", title: "x".repeat(201), format: null },
+    { status: "identified", title: "Title\nInjected", format: null },
+    { status: "invented", title: "Film", format: null },
+    { status: "identified", title: "Film", format: "laserdisc" },
   ])("rejects unusable identification output", async (result) => {
     vi.mocked(fetch).mockResolvedValue(azureResult(result));
     expect((await POST(request())).status).toBe(502);
+  });
+
+  it("allows an unknown format without guessing", async () => {
+    vi.mocked(fetch).mockResolvedValue(azureResult({ status: "identified", title: "The Archive", format: null }));
+    expect(await (await POST(request())).json()).toEqual({ title: "The Archive", format: null });
   });
 
   it.each([
@@ -160,5 +166,17 @@ describe("cover identification", () => {
     const response = await POST(request());
     expect(response.status).toBe(422);
     expect((await response.json()).error).toContain("declined");
+  });
+
+  it("offers a typed title lookup when Azure filters a cover without retrying", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      error: { code: "content_filter", message: "private-provider-details" },
+    }, { status: 400 }));
+    const response = await POST(request());
+    expect(response.status).toBe(422);
+    const body = await response.json();
+    expect(body.error).toContain("Find as film title");
+    expect(body.error).not.toContain("private-provider-details");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { AppError, errorResponse, requireSameOrigin } from "@/lib/errors";
 import { findCatalogMovie, listCatalog, saveMovie } from "@/lib/catalog";
 import { getMovie } from "@/lib/movies";
+import { formatsSchema } from "@/lib/formats";
 
 export async function GET() {
   await connection();
@@ -27,10 +28,14 @@ export async function POST(request: Request) {
     }
     const parsed = z.object({
       tmdbId: z.number().int().positive().max(2147483647),
+      formats: formatsSchema,
     }).strict().safeParse(body);
-    if (!parsed.success) throw new AppError("Supply a valid film identifier.", 400);
+    if (!parsed.success) throw new AppError("Supply a valid film identifier and at least one format.", 400);
     const existing = await findCatalogMovie(parsed.data.tmdbId);
-    const movie = existing ?? await saveMovie(await getMovie(parsed.data.tmdbId));
+    if (existing && !parsed.data.formats.every((format) => existing.formats?.includes(format))) {
+      throw new AppError("This film is already in your catalog. Update its formats in My catalog.", 409);
+    }
+    const movie = existing ?? await saveMovie(await getMovie(parsed.data.tmdbId), parsed.data.formats);
     return Response.json({ movie }, { status: existing ? 200 : 201 });
   } catch (error) {
     return errorResponse(error);

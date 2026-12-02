@@ -9,10 +9,13 @@
     "lint": "eslint",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "eval:offline": "vitest run src/app/api/chat/route.test.ts src/app/api/movies/identify/route.test.ts src/lib/catalog-filters.test.ts src/lib/plot-summary.test.ts src/lib/award-prose.test.ts",
+    "eval:live": "node --env-file=.env.local node_modules/vitest/vitest.mjs run --config vitest.eval.config.mts --reporter=default --reporter=json --outputFile.json=evals/results/latest.json",
     "db:check": "node --env-file=.env.local scripts/check-database.mjs"
   },
   "dependencies": {
     "@azure/cosmos": "^4.10.2",
+    "cheerio": "^1.1.2",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",

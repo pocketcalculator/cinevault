@@ -4,11 +4,15 @@ vi.mock("server-only", () => ({}));
 vi.mock("./awards", () => ({
   getAwards: vi.fn(async () => ({ awards: [], wikidataId: null, awardWarning: "Not verified" })),
 }));
-import { getMovie, searchMovies } from "./movies";
+vi.mock("./plot-summary", () => ({ getPlotSummary: vi.fn() }));
+import { getMovie, getPosterPath, getSearchMetadata, searchMovies } from "./movies";
+import { getAwards } from "./awards";
+import { getPlotSummary } from "./plot-summary";
 
 describe("movie metadata", () => {
   beforeEach(() => {
     vi.stubEnv("TMDB_READ_ACCESS_TOKEN", "test-token");
+    vi.mocked(getPlotSummary).mockReset().mockResolvedValue({ aiSummaryFallback: true });
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -18,8 +22,10 @@ describe("movie metadata", () => {
   it("orders actors by billing, deduplicates, and caps at five", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
       id: 1, title: "Verified title", original_title: "Original title", release_date: "1999-01-01",
+      poster_path: "/poster-1.jpg",
       runtime: 0, overview: "A detective solves a mystery. A second sentence.",
       production_countries: [{ name: "France" }, { name: "France" }],
+      genres: [{ name: "Science Fiction" }, { name: "Drama" }, { name: "Drama" }],
       credits: {
         crew: [{ name: "Director", job: "Director" }, { name: "Writer", job: "Writer" }],
         cast: [6, 5, 3, 1, 2, 4, 1].map((id) => ({ id, name: `Actor ${id}`, character: "", order: id })),
@@ -28,10 +34,59 @@ describe("movie metadata", () => {
     })));
     const movie = await getMovie(1);
     expect(movie.actors.map(({ name }) => name)).toEqual(["Actor 1", "Actor 2", "Actor 3", "Actor 4", "Actor 5"]);
+    expect(movie.posterPath).toBe("/poster-1.jpg");
     expect(movie.directors).toEqual(["Director"]);
     expect(movie.countries).toEqual(["France"]);
     expect(movie.runtimeMinutes).toBeNull();
     expect(movie.plot).toBe("A detective solves a mystery.");
+    expect(movie.genres).toEqual(["Science Fiction", "Drama"]);
+    expect(movie.castNames).toEqual(["Actor 6", "Actor 5", "Actor 3", "Actor 1", "Actor 2", "Actor 4"]);
+    expect(movie.aiSummaryFallback).toBe(true);
+    expect(getPlotSummary).toHaveBeenCalledExactlyOnceWith({
+      tmdbId: 1, title: "Verified title", year: 1999,
+      overview: "A detective solves a mystery. A second sentence.",
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      id: 1, title: "Verified title", original_title: "Original title", release_date: "1999-01-01",
+      runtime: null, overview: "A detective solves a mystery.", production_countries: [], genres: [],
+      credits: { crew: [], cast: [] }, external_ids: {},
+    }));
+    const summary = "A detective investigates a mysterious disappearance, following unexpected clues through the city while struggling to protect a vital witness.";
+    vi.mocked(getPlotSummary).mockResolvedValueOnce({ aiPlotSummary: summary, aiSummaryVersion: 1 });
+    const generated = await getMovie(1);
+    expect(generated.posterPath).toBeNull();
+    expect(generated.plot).toBe("A detective solves a mystery.");
+    expect(generated.aiPlotSummary).toBe(summary);
+    expect(generated.aiSummaryVersion).toBe(1);
+    expect(generated.aiSummaryFallback).toBeUndefined();
+  });
+
+  it("retrieves a validated poster for an older saved film without requesting full details", async () => {
+    vi.mocked(getAwards).mockClear();
+    vi.mocked(getPlotSummary).mockClear();
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id: 7, poster_path: "/poster-1.jpg" }))
+      .mockResolvedValueOnce(Response.json({ id: 7, poster_path: "//other.example/image.jpg" }))
+      .mockResolvedValueOnce(Response.json({ id: 8, poster_path: "/poster.jpg" }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await getPosterPath(7)).toBe("/poster-1.jpg");
+    expect(await getPosterPath(7)).toBeNull();
+    await expect(getPosterPath(7)).rejects.toThrow("different film");
+    expect(getAwards).not.toHaveBeenCalled();
+    expect(getPlotSummary).not.toHaveBeenCalled();
+  });
+
+  it("retrieves only search metadata for the exact saved film without looking up awards", async () => {
+    vi.mocked(getAwards).mockClear();
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+      id: 7, genres: [{ name: "Drama" }], credits: { cast: [{ name: "Actor" }, { name: "Actor" }] },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await getSearchMetadata(7)).toEqual({ genres: ["Drama"], castNames: ["Actor"] });
+    expect(fetchMock.mock.calls[0][0].searchParams.get("append_to_response")).toBe("credits");
+    expect(getAwards).not.toHaveBeenCalled();
+    expect(getPlotSummary).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(Response.json({ id: 8, genres: [], credits: { cast: [] } }));
+    await expect(getSearchMetadata(7)).rejects.toThrow("different film");
   });
 
   it("sends a normalized title and keeps ambiguous films distinct", async () => {
@@ -47,6 +102,15 @@ describe("movie metadata", () => {
     expect(fetchMock.mock.calls[0][0].searchParams.get("query")).toBe("Same title");
     expect(movies.map(({ year }) => year)).toEqual([1950, 2000]);
   });
+
+  it.each(["If I Had Legs I'd Kick You", "Sex, Lies, and Videotape", "Kill Bill"])(
+    "passes potentially sensitive movie titles to TMDB without word filtering: %s", async (title) => {
+      const fetchMock = vi.fn().mockResolvedValue(Response.json({ total_pages: 1, results: [] }));
+      vi.stubGlobal("fetch", fetchMock);
+      await searchMovies(title);
+      expect(fetchMock.mock.calls[0][0].searchParams.get("query")).toBe(title);
+    },
+  );
 
   it("surfaces missing/invalid tokens and upstream failures", async () => {
     vi.stubEnv("TMDB_READ_ACCESS_TOKEN", "");

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { concisePlot, releaseYear, titleSchema } from "./film";
+import { concisePlot, posterUrl, releaseYear, titleSchema } from "./film";
+
+it("builds poster URLs only from safe TMDB image paths", () => {
+  expect(posterUrl("/abc_123.jpg")).toBe("https://image.tmdb.org/t/p/w185/abc_123.jpg");
+  for (const path of [null, undefined, "//other.example/image.jpg", "/../image.jpg", "/image.jpg?x=1", "/image.svg", 123]) {
+    expect(posterUrl(path)).toBeNull();
+  }
+});
 
 describe("title validation", () => {
   it("trims titles and permits original-language and numeric titles", () => {
@@ -19,6 +26,8 @@ describe("one-sentence plot", () => {
       .toBe("Dr. Jones seeks a relic.");
     expect(concisePlot("A U.S. agent finds a clue. Trouble follows.").plot)
       .toBe("A U.S. agent finds a clue.");
+    expect(concisePlot("A librarian finds a clue. a detective follows it.").plot)
+      .toBe("A librarian finds a clue.");
   });
   it("enforces fewer than 30 words at the boundary", () => {
     const short = Array.from({ length: 29 }, () => "word").join(" ");

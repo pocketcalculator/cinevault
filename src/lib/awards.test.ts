@@ -65,4 +65,56 @@ describe("award verification", () => {
     })));
     expect((await getAwards(1, null, "tt123")).wikidataId).toBeNull();
   });
+
+  it("uses the film's verified English sitelink and never turns a Wikipedia nomination into a top-prize win", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+      if (url.hostname === "www.wikidata.org") return Response.json({ entities: {
+        Q1: { ...entity({}), sitelinks: { enwiki: { title: "Verified Film" } } },
+      } });
+      expect(url.searchParams.get("page")).toBe("Verified Film");
+      return Response.json({ parse: { revid: 123, text: `<table>
+<tr><th>Award</th><th>Year</th><th>Category</th><th>Recipient</th><th>Result</th></tr>
+<tr><th>Berlin International Film Festival</th><td>2025</td><td>Golden Bear</td><td>Verified Film</td><td>Nominated</td></tr>
+</table>` } });
+    }));
+    const result = await getAwards(1, "Q1", null, true);
+    expect(result.awards.find((award) => award.id === "Q154590")?.status).toBe("not-recorded");
+    expect(result.awardRecognition).toMatchObject({ complete: true, records: [
+      expect.objectContaining({ body: "berlin", legacyAwardId: "Q154590", outcome: "nominated", year: 2025 }),
+    ] });
+    expect(result.awardWarning).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [, options] of vi.mocked(fetch).mock.calls) expect(options).toMatchObject({ next: { revalidate: 0 } });
+  });
+
+  it("uses a successfully parsed table when legacy award ancestry exceeds its traversal limit", async () => {
+    const records: Record<string, ReturnType<typeof entity> & { sitelinks?: { enwiki: { title: string } } }> = {
+      Q1: { ...entity({ P166: [claim("Q2"), claim("Q179808")] }), sitelinks: { enwiki: { title: "Verified Film" } } },
+      Q179808: entity({}),
+      Q2: entity({ P31: [claim("Q3")] }),
+      Q3: entity({ P31: [claim("Q4")] }),
+      Q4: entity({ P31: [claim("Q5")] }),
+      Q5: entity({ P31: [claim("Q6")] }),
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+      if (url.hostname === "www.wikidata.org") {
+        const ids = url.searchParams.get("ids")!.split("|");
+        return Response.json({ entities: Object.fromEntries(ids.map((id) => [id, records[id]])) });
+      }
+      return Response.json({ parse: { revid: 123, text: `<table>
+<tr><th>Award</th><th>Year</th><th>Category</th><th>Recipient</th><th>Result</th></tr>
+<tr><td>Academy Awards</td><td>2014</td><td>Best Picture</td><td>A Producer</td><td>Nominated</td></tr>
+<tr><td>Academy Awards</td><td>2014</td><td>Best Original Screenplay</td><td>A Writer</td><td>Won</td></tr></table>` } });
+    }));
+    const result = await getAwards(1, "Q1", null);
+    expect(result.awardRecognition.complete).toBe(true);
+    expect(result.awardWarning).toBeNull();
+    expect(result.awards.find((award) => award.id === "Q102427")?.status).toBe("not-recorded");
+    expect(result.awards.find((award) => award.id === "Q179808")?.status).toBe("won");
+    expect(result.awardRecognition.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: "Best Original Screenplay", outcome: "won" }),
+      expect.objectContaining({ legacyAwardId: "Q102427", outcome: "nominated" }),
+      expect.objectContaining({ legacyAwardId: "Q179808", outcome: "won" }),
+    ]));
+  });
 });

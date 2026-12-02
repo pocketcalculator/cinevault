@@ -1,0 +1,250 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import Image from "next/image";
+import { api } from "@/lib/client-api";
+import { prepareCover, validateCover } from "@/lib/cover-image";
+import type { ChatReply } from "@/lib/chat-types";
+import FilmDetails from "./film-details";
+import { incompleteSearchWarning } from "@/lib/catalog-filters";
+import { FORMAT_LABELS, type Format } from "@/lib/formats";
+import FormatSelector from "./format-selector";
+
+type Message = { role: "user"; text: string } | { role: "assistant"; text: string; reply: ChatReply };
+
+function ReviewFormats({ reply, disabled, onConfirm }: {
+  reply: ChatReply;
+  disabled: boolean;
+  onConfirm: (formats: Format[]) => void;
+}) {
+  const [formats, setFormats] = useState<Format[]>(reply.suggestedFormat ? [reply.suggestedFormat] : []);
+  return (
+    <>
+      {reply.suggestedFormat && <p className="small muted">AI suggests {FORMAT_LABELS[reply.suggestedFormat]}; verify or change the format.</p>}
+      <FormatSelector value={formats} onChange={setFormats} disabled={disabled} />
+      <button className="save-button" disabled={disabled || !formats.length} onClick={() => onConfirm(formats)}>
+        Confirm add {reply.movie!.title} ({reply.movie!.year ?? "year unknown"})
+      </button>
+    </>
+  );
+}
+
+export default function ChatPanel({ onSaved }: {
+  onSaved: () => Promise<void>;
+}) {
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [sessionId, setSessionId] = useState<string>();
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [activeReply, setActiveReply] = useState<ChatReply | null>(null);
+  const [cover, setCover] = useState<File | null>(null);
+  const [preview, setPreview] = useState("");
+  const log = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  function clearCover() {
+    setCover(null);
+    setPreview("");
+    if (fileInput.current) fileInput.current.value = "";
+  }
+
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [messages, busy]);
+
+  async function send(action: Record<string, unknown>, userText?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setActiveReply(null);
+    if (userText) setMessages((current) => [...current, { role: "user" as const, text: userText }].slice(-30));
+    try {
+      const reply = await api<ChatReply>("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...action, sessionId }),
+      });
+      setSessionId(reply.sessionId);
+      setActiveReply(reply);
+      if (action.action === "reset") {
+        setMessages([{ role: "assistant", text: reply.text, reply }]);
+        setDraft("");
+        clearCover();
+      } else {
+        setMessages((current) => [...current, { role: "assistant" as const, text: reply.text, reply }].slice(-30));
+      }
+      if (reply.saved) await onSaved();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Chat failed. Try again or use Find as film title.");
+      const failedText = action.action === "message" ? action.message :
+        action.action === "lookup" || action.action === "ownership" ? action.title : undefined;
+      if (typeof failedText === "string") {
+        setDraft(failedText);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const message = draft.trim();
+    if (busy || (!message && !cover)) return;
+    if (cover) {
+      void identify(message);
+      return;
+    }
+    setDraft("");
+    void send({ action: "message", message }, message);
+  }
+
+  function directTitle(action: "lookup" | "ownership") {
+    const title = draft.trim();
+    if (!title || busy) return;
+    clearCover();
+    setDraft("");
+    void send({ action, title }, `${action === "lookup" ? "Find film" : "Check my catalog"}: ${title}`);
+  }
+
+  async function identify(message: string) {
+    if (!cover || busy) return;
+    setBusy(true);
+    setError("");
+    setActiveReply(null);
+    try {
+      const image = await prepareCover(cover);
+      const identified = await api<{ title: string; format: Format | null }>("/api/movies/identify", {
+        method: "POST", headers: { "Content-Type": image.type }, body: image,
+      });
+      if (!message) setDraft(identified.title);
+      const reply = await api<ChatReply>("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cover", sessionId, title: identified.title, format: identified.format ?? null }),
+      });
+      setSessionId(reply.sessionId);
+      setActiveReply(reply);
+      setDraft("");
+      setMessages((current) => [...current,
+        { role: "user" as const, text: message ? `${message}\n[Cover photo attached]` : "Identify the movie on my cover photo." },
+        { role: "assistant" as const, text: reply.text, reply },
+      ].slice(-30));
+      clearCover();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not identify this cover. Try another photo or enter the title.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel chat-panel" aria-label="Movie chat">
+      <div className="section-heading">
+        <div><p className="eyebrow">Your collection, in conversation</p><h2>Talk film.</h2></div>
+        <button className="secondary" disabled={busy} onClick={() => void send({ action: "reset" })}>New chat</button>
+      </div>
+      <p className="small muted">
+        Try: Do I own Interstellar? Or: Show 90s sci-fi in my catalog with major wins. Chat uses paid Azure AI and sends your messages and relevant film/catalog results to Azure.
+        History is temporary; reload to leave it behind. Enter only a film title to search TMDB or check your catalog directly without conversational AI. Fresh film details may make up to two additional paid Azure requests for an AI plot summary; saved films are not regenerated.
+      </p>
+      <div className="chat-log" ref={log} role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions">
+        {!messages.length && <p className="muted">Enter a title, ask about a film, or upload one cover. Nothing is added until you click Confirm add.</p>}
+        {messages.map((message, index) => (
+          <article className={`chat-message ${message.role}`} key={index}>
+            <p className="eyebrow">{message.role === "user" ? "You" : "CineVault"}</p>
+            <p className="chat-text">{message.text}</p>
+            {message.role === "assistant" && message.reply.catalogSearch && (
+              <>
+                <p className="small muted">
+                  {message.reply.catalogSearch.total} saved films match.
+                  {message.reply.catalogSearch.total > message.reply.matches.length && ` Showing the first ${message.reply.matches.length}; refine your filters to see others.`}
+                </p>
+                {message.reply.catalogSearch.unknownCount > 0 && (
+                  <p className="notice warning">{incompleteSearchWarning(message.reply.catalogSearch.unknownCount)}</p>
+                )}
+              </>
+            )}
+            {message.role === "assistant" && message.reply.matches.length > 0 && !(message.reply.movie && message.reply.matches.length === 1) && (
+              <ul className="matches">
+                {message.reply.matches.map((movie) => (
+                  <li key={movie.tmdbId}>
+                    <button
+                      className="secondary"
+                      disabled={busy || activeReply !== message.reply}
+                      onClick={() => void send({ action: "select", tmdbId: movie.tmdbId }, `Review ${movie.title} (${movie.year ?? "year unknown"}).`)}
+                    >
+                      {movie.title} ({movie.year ?? "year unknown"})
+                      {movie.originalTitle !== movie.title && ` / ${movie.originalTitle}`}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {message.role === "assistant" && message.reply.movie && (
+              <section className="chat-film" aria-label="Chat film details">
+                <FilmDetails movie={message.reply.movie} />
+                {message.reply.saved ? (
+                  <p className="notice success">In your catalog{message.reply.movie.formats?.length ? `: ${message.reply.movie.formats.map((format) => FORMAT_LABELS[format]).join(", ")}` : "; format not recorded"}. Update formats in My catalog.</p>
+                ) : message.reply.confirmationId && (
+                  <ReviewFormats reply={message.reply} disabled={busy || activeReply !== message.reply} onConfirm={(formats) =>
+                    void send({ action: "confirm", confirmationId: message.reply.confirmationId, formats }, `Confirm add ${message.reply.movie!.title} (${message.reply.movie!.year ?? "year unknown"}).`)
+                  } />
+                )}
+              </section>
+            )}
+          </article>
+        ))}
+      </div>
+      {error && <p className="notice error" role="alert">{error}</p>}
+      {busy && <p className="working" role="status">Checking your film request...</p>}
+      <form className="search-form" onSubmit={submit}>
+        <label htmlFor="chat-message">Message CineVault</label>
+        <div className="chat-composer">
+          {cover && preview && (
+            <div className="chat-attachment">
+              <Image className="cover-preview" src={preview} alt="Chat cover photo preview" width={64} height={64} unoptimized />
+              <span>{cover.name}</span>
+              <button type="button" className="secondary" disabled={busy} onClick={clearCover}>Remove attachment</button>
+            </div>
+          )}
+          <div className="chat-composer-row">
+            <input
+              ref={fileInput} id="chat-cover" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                setError("");
+                try {
+                  if (file) validateCover(file);
+                  setCover(file);
+                  setPreview(file ? URL.createObjectURL(file) : "");
+                } catch (error) {
+                  clearCover();
+                  setError(error instanceof Error ? error.message : "Choose a valid cover photo.");
+                }
+              }}
+            />
+            <button type="button" className="attach-button" aria-label="Attach cover photo" aria-describedby={cover ? "chat-cover-help" : undefined} title="Attach cover photo" disabled={busy} onClick={() => fileInput.current?.click()}>
+              <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21.4 11.6 12 21a6 6 0 0 1-8.5-8.5l9.9-9.9a4 4 0 0 1 5.7 5.7l-9.9 9.9a2 2 0 0 1-2.8-2.8l9.2-9.2" />
+              </svg>
+            </button>
+            <input id="chat-message" value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={1000} disabled={busy} autoComplete="off" placeholder="Ask about a film or attach a cover..." />
+            <button disabled={busy || (!draft.trim() && !cover)} type="submit" aria-label="Send message">Send</button>
+          </div>
+        </div>
+        {cover && (
+          <p id="chat-cover-help" className="small muted">
+            One JPEG, PNG, or WebP up to 5 MB; convert HEIC first. The photo is resized and sent to Azure when you send, not saved in your catalog; Azure retention policies apply.
+            AI can misidentify covers, so check the title and year. Text is shown in chat but not used to identify the photo. Direct title actions remove the attachment.
+          </p>
+        )}
+        <div className="direct-title-actions">
+          <button className="secondary" disabled={busy || !draft.trim()} type="button" onClick={() => directTitle("lookup")}>Find as film title</button>
+          <button className="secondary" disabled={busy || !draft.trim()} type="button" onClick={() => directTitle("ownership")}>Check my catalog</button>
+        </div>
+      </form>
+    </section>
+  );
+}
