@@ -1,26 +1,25 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { CosmosClient } from "@azure/cosmos";
+import { MongoClient } from "mongodb";
 
-const { COSMOS_ENDPOINT, COSMOS_KEY } = process.env;
-assert(COSMOS_ENDPOINT && COSMOS_KEY, "Configure Cosmos DB in .env.local first.");
-const client = new CosmosClient({ endpoint: COSMOS_ENDPOINT, key: COSMOS_KEY });
-const container = client
-  .database(process.env.COSMOS_DATABASE || "cinevault")
-  .container(process.env.COSMOS_CONTAINER || "movies");
+const uri = process.env.MONGODB_URI;
+assert(uri, "Configure MongoDB in .env.local first.");
+const client = new MongoClient(uri);
 const id = `connection-check-${randomUUID()}`;
-const partitionKey = "connection-check";
 try {
-  await container.items.create({ id, libraryId: partitionKey, check: true });
-  const { resource } = await container.item(id, partitionKey).read();
-  assert.equal(resource?.check, true);
-  console.log("Cosmos DB write/read confirmed.");
-} finally {
+  await client.connect();
+  const collection = client.db(process.env.MONGODB_DATABASE || "cinevault")
+    .collection(process.env.MONGODB_COLLECTION || "movies");
+  const result = await collection.insertOne({ id, libraryId: "connection-check", check: true });
+  assert(result.acknowledged, "MongoDB did not acknowledge the verification write.");
   try {
-    await container.item(id, partitionKey).delete();
+    const document = await collection.findOne({ _id: result.insertedId });
+    assert.equal(document?.check, true);
+    console.log("MongoDB write/read confirmed.");
+  } finally {
+    await collection.deleteOne({ _id: result.insertedId });
     console.log("Temporary verification document removed.");
-  } catch (error) {
-    if (error.code !== 404) throw error;
   }
-  client.dispose();
+} finally {
+  await client.close();
 }

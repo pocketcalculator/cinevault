@@ -2,22 +2,45 @@
 
 CineVault is a single-user, chat-first film catalog for DVD, Blu-ray, VHS, and digital collections. Search by title, ask about your catalog, or attach a photo of a case. Review the matching film and its details before adding it.
 
-The app runs locally using Next.js, React, and TypeScript. It uses TMDB for film metadata, Wikidata and Wikipedia for awards, Azure Cosmos DB for saved films, and optionally Azure OpenAI through Microsoft Foundry for chat, cover identification, plots, and prose awards.
+The app runs locally using Next.js, React, and TypeScript. Docker Compose is the preferred way to run it, though a native Node.js and MongoDB installation also works. It uses TMDB for film metadata, Wikidata and Wikipedia for awards, MongoDB for saved films, and optionally Azure OpenAI through Microsoft Foundry for chat, cover identification, plots, and prose awards.
 
-**This is not an offline app:** lookup requires internet access and the catalog is stored in Azure. The current app is intended for local, single-user use and is not secured for public hosting.
+**This is not an offline app:** lookup requires internet access. The current app is intended for local, single-user use and is not secured for public hosting.
 
 ## Get started
 
-### Prerequisites
+### Docker Compose (preferred)
+
+Install [Docker Engine and Docker Compose](https://docs.docker.com/compose/install/) (Compose 2.30 or later), and obtain a [TMDB API Read Access Token](https://www.themoviedb.org/settings/api). Optionally configure a Microsoft Foundry Azure OpenAI deployment for AI features as described below.
+
+```bash
+cp .env.example .env.local
+```
+
+Set `TMDB_READ_ACCESS_TOKEN` and any optional Azure OpenAI settings in `.env.local`. Compose reads this file as raw values: do not surround values with quotes. Then start the app:
+
+```bash
+docker compose up --build -d
+docker compose logs -f
+```
+
+Open [http://localhost:3000](http://localhost:3000). The Next.js container serves both the frontend and server API; Compose starts a separate MongoDB container and waits for it to be ready. Only the app port is published, bound to loopback. Compose overrides `MONGODB_URI` with `mongodb://mongo:27017`; `MONGODB_DATABASE` and `MONGODB_COLLECTION` still come from `.env.local`. The MongoDB container has no authentication and must not be exposed to untrusted networks.
+
+The database is stored in the `mongo-data` Docker volume and survives container rebuilds and `docker compose down`. Back it up separately. **Do not use `docker compose down -v` unless you intend to delete the catalog.** This volume starts empty; an existing native MongoDB catalog is not automatically imported.
+
+After changing credentials, recreate the app container with `docker compose up -d`. After changing application code, use `docker compose up --build -d`. Stop the stack with `docker compose down`.
+
+### Native installation (alternative)
+
+#### Prerequisites
 
 - Node.js 22.13 or later and npm.
 - A [TMDB API Read Access Token](https://www.themoviedb.org/settings/api). Use the read access token, not the shorter API key.
-- An Azure Cosmos DB for NoSQL account with a database and container. Create the container with partition key **`/libraryId`**. The default database and container names are `cinevault` and `movies`.
+- A running local MongoDB server, bound to loopback with persistent storage. The defaults are database `cinevault` and collection `movies`; the app creates a unique index on `libraryId` and `id`.
 - Optional: a Microsoft Foundry Azure OpenAI deployment that supports vision and function calling, such as GPT-4.1 mini. This enables conversational chat and cover identification as well as AI-assisted plots and prose awards.
 
-Use an existing Cosmos account if you have one. For a small catalog, a single-region shared database with 400 RU/s is a reasonable starting point. [Cosmos DB free tier](https://learn.microsoft.com/en-us/azure/cosmos-db/free-tier), when enabled at account creation, includes the first 1,000 RU/s and 25 GB for one eligible account per subscription; it does not apply to serverless. Check your account and pricing rather than assuming it is free.
+Install and start [MongoDB Community Server](https://www.mongodb.com/docs/manual/administration/install-community/) using its platform instructions. The default connection below assumes MongoDB is listening on `127.0.0.1:27017` without authentication; use an authenticated URI if your server requires one. Back up the database separately.
 
-### Install and configure
+#### Install and configure
 
 ```bash
 npm ci
@@ -29,32 +52,25 @@ Set the following values in `.env.local`:
 | Variable | Value |
 | --- | --- |
 | `TMDB_READ_ACCESS_TOKEN` | Your TMDB API Read Access Token |
-| `COSMOS_ENDPOINT` | Your Cosmos DB account endpoint |
-| `COSMOS_KEY` | An account key |
-| `COSMOS_DATABASE` | Existing database name; defaults to `cinevault` |
-| `COSMOS_CONTAINER` | Existing container name; defaults to `movies` |
+| `MONGODB_URI` | MongoDB connection URI, e.g. `mongodb://127.0.0.1:27017` |
+| `MONGODB_DATABASE` | Database name; defaults to `cinevault` |
+| `MONGODB_COLLECTION` | Collection name; defaults to `movies` |
 | `AZURE_OPENAI_ENDPOINT` | Optional Azure OpenAI base URL ending in `/openai/v1/` |
 | `AZURE_OPENAI_API_KEY` | Optional Azure OpenAI key |
 | `AZURE_OPENAI_DEPLOYMENT_NAME` | Optional model **deployment name**, which may differ from the model name |
 
 For Azure OpenAI, use the base URL, not the Foundry project endpoint or the full `/responses` URL. Endpoints on `.openai.azure.com` and `.services.ai.azure.com` are supported. Set all three Azure OpenAI variables to enable the AI features.
 
-Alternatively, after signing in with Azure CLI, configure Cosmos without printing the key:
+Keep `.env.local` private and never commit it, put credentials in the client, or prefix them with `NEXT_PUBLIC_`. For a later move to Azure Cosmos DB for NoSQL, see [the migration guide](COSMOS-MIGRATION.md).
 
-```bash
-node scripts/configure-cosmos.mjs <account-name> <resource-group>
-```
-
-This writes the account endpoint and key to `.env.local` and sets the database and container names to `cinevault` and `movies`; change those names afterward if yours differ. It does **not** create Azure resources. Keep `.env.local` private and never commit it, put credentials in the client, or prefix them with `NEXT_PUBLIC_`.
-
-### Run
+#### Run
 
 ```bash
 npm run db:check
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The database check writes, reads, and deletes a temporary document in a separate verification partition. The development server listens only on the local loopback interface.
+Open [http://localhost:3000](http://localhost:3000). The database check writes, reads, and deletes a temporary document with a separate verification library ID. The development server listens only on the local loopback interface.
 
 For a local production build:
 
@@ -90,7 +106,9 @@ Saved films are snapshots and do not refresh automatically. To update an older e
 
 Try “Do I own Interstellar?”, “Find The Thing”, or “Show 90s sci-fi in my catalog with major wins.” Chat uses four read-only tools to search films, retrieve details, check ownership, and filter the catalog. Responses are based on tool results, but the model can misunderstand the request; check the results. Ownership is a title-text match, including normalized original titles, not an exhaustive alias search.
 
-Chats and pending confirmations are held in server memory, not Cosmos DB. Reloading starts a separate conversation; **New chat** clears the current session, and abandoned sessions expire after 30 minutes of inactivity. Restarts end chats and pending confirmations but do not delete saved films.
+If you don't know a film's title, describe what you remember. Chat can search TMDB using cast names and a year or decade, or try a likely title based on other clues. Results depend on the AI interpreting those clues and TMDB matching the names; review the candidates and details.
+
+Chats and pending confirmations are held in server memory, not MongoDB. Reloading starts a separate conversation; **New chat** clears the current session, and abandoned sessions expire after 30 minutes of inactivity. Restarts end chats and pending confirmations but do not delete saved films.
 
 ## Film data and sources
 
@@ -109,16 +127,16 @@ Awards cover selected Academy, BAFTA, Cannes, Venice, and Berlin categories wher
 ## Privacy and costs
 
 - Azure OpenAI receives chat messages and relevant movie/catalog tool results; cover identification receives the prepared image. Plot and eligible prose-award requests include the relevant source text. Requests use `store: false`, but this does not disable [Azure abuse-monitoring retention](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy); global deployments may process data outside the resource region.
-- Photos are processed in memory, not written to disk or Cosmos DB, and are not included in application logs. Conversations are not persisted in the catalog.
+- Photos are processed in memory, not written to disk or MongoDB, and are not included in application logs. Conversations are not persisted in the catalog.
 - AI requests can incur charges, including automatic plot and eligible prose-award extraction when retrieving fresh details. Cover identification makes one request; plot and prose extraction can each make up to two per uncached source. Caches are process-local and temporary, so restarts and expiry can cause new requests.
-- Cosmos throughput and storage beyond any applicable free allowance, AI usage, and additional Azure resources can incur charges. Use pay-as-you-go rather than provisioned model throughput for a small workload, review your deployment's rates, and consider Azure budget alerts. Alerts are not hard spending caps.
+- AI usage and additional Azure resources can incur charges. Use pay-as-you-go rather than provisioned model throughput for a small workload, review your deployment's rates, and consider Azure budget alerts. Alerts are not hard spending caps.
 
 ## Troubleshooting
 
 | Problem | Check |
 | --- | --- |
 | Film lookup is not configured | Set `TMDB_READ_ACCESS_TOKEN` to the read access token, then restart the app. |
-| Catalog or database check fails | Verify the endpoint, key, database and container names, `/libraryId` partition key, and Cosmos firewall. If your public IP changed, update the firewall rather than opening it to all networks. |
+| Catalog or database check fails | Verify MongoDB is running and accessible from the app, and check the URI, credentials, database and collection names. Existing duplicate `libraryId`/`id` pairs prevent creation of the required unique index. |
 | Chat or cover identification is unavailable | Set all three Azure OpenAI variables, verify the base URL and deployment name, and restart. Use direct title lookup while troubleshooting. |
 | Azure content filter blocks a request | Enter only the film title and use **Find as film title** or **Check my catalog**. Cover identification can also be blocked; type the title instead. |
 | Film or award data is missing | Refine the title; TMDB search displays only its first page of matches. Sources may lack data. Older saved snapshots can be explicitly updated as described above. |
@@ -131,7 +149,7 @@ npm test
 npm run build
 ```
 
-Unit tests mock external providers and do not require credentials. Browser tests also use mocked provider responses; they require a production build and Playwright's Chromium:
+Unit tests mock external providers and do not require credentials. To include the MongoDB integration tests, run `MONGODB_TEST_URI=mongodb://127.0.0.1:27017 npm test` against a server where the test user can create and drop a uniquely named test database. Browser tests also use mocked provider responses; they require a production build and Playwright's Chromium:
 
 ```bash
 npx playwright install chromium
@@ -139,15 +157,15 @@ npm run build
 npm run test:e2e
 ```
 
-`npm run db:check` uses the real Cosmos account and temporarily writes a document. `npm run eval:offline` runs a focused set of mocked tests without Azure charges.
+`npm run db:check` uses the configured MongoDB server and temporarily writes a document. `npm run eval:offline` runs a focused set of mocked tests without Azure charges.
 
-`npm run eval:live` uses `.env.local` and Chromium to run seven synthetic cases against the configured Azure deployment. It makes up to 18 paid Azure requests, but no TMDB or Cosmos requests or database writes. Results are written to ignored `evals/results/` files and overwritten on the next run. Compare with [`evals/baseline.json`](evals/baseline.json), and manually review plot faithfulness and award evidence. The checked-in baseline is a single small sample: its blank-image case returned an invented title, and its positive cover is synthetic rather than a real case.
+`npm run eval:live` uses `.env.local` and Chromium to run seven synthetic cases against the configured Azure deployment. It makes up to 18 paid Azure requests, but no TMDB or database requests or writes. Results are written to ignored `evals/results/` files and overwritten on the next run. Compare with [`evals/baseline.json`](evals/baseline.json), and manually review plot faithfulness and award evidence. The checked-in baseline is a single small sample: its blank-image case returned an invented title, and its positive cover is synthetic rather than a real case.
 
 ## Hosting
 
-There is currently no Dockerfile. Both `npm run dev` and `npm start` bind to loopback; a container or cloud host needs an appropriate listening address and port. The app already uses cloud services, so containerizing it would not eliminate the Cosmos DB or Azure AI dependencies.
+The included Compose setup is intended for local use: it binds the app to loopback and keeps MongoDB on the Compose network. Native `npm run dev` and `npm start` also bind to loopback. `127.0.0.1` inside a container refers to that container, not the host.
 
-Before exposing the app remotely, add authentication and authorization or restrict access through a properly secured private network, implement rate limiting, protect runtime secrets, use HTTPS, and plan Cosmos firewall access for the host's outbound addresses. Same-origin checks are not authentication; verify their behavior behind an HTTPS-terminating proxy. The single fixed library partition and in-memory sessions are not designed for multiple users or instances. Managed identity would require changes to the current account-key-based connection.
+Before exposing the app remotely, add authentication and authorization or restrict access through a properly secured private network, implement rate limiting, protect runtime secrets, and use HTTPS. Secure MongoDB separately; do not expose an unauthenticated database to the network. Same-origin checks are not authentication; verify their behavior behind an HTTPS-terminating proxy. The single fixed library and in-memory sessions are not designed for multiple users or instances.
 
 ## Credits
 

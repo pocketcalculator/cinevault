@@ -5,7 +5,7 @@ vi.mock("./awards", () => ({
   getAwards: vi.fn(async () => ({ awards: [], wikidataId: null, awardWarning: "Not verified" })),
 }));
 vi.mock("./plot-summary", () => ({ getPlotSummary: vi.fn() }));
-import { getMovie, getPosterPath, getSearchMetadata, searchMovies } from "./movies";
+import { getMovie, getPosterPath, getSearchMetadata, searchMovies, searchMoviesByPeople } from "./movies";
 import { getAwards } from "./awards";
 import { getPlotSummary } from "./plot-summary";
 
@@ -101,6 +101,27 @@ describe("movie metadata", () => {
     const movies = await searchMovies(" Same title ");
     expect(fetchMock.mock.calls[0][0].searchParams.get("query")).toBe("Same title");
     expect(movies.map(({ year }) => year)).toEqual([1950, 2000]);
+  });
+
+  it("discovers movies by cast members and inclusive release-year bounds", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ results: [{ id: 10, name: "Elliott Gould" }] }))
+      .mockResolvedValueOnce(Response.json({ results: [{ id: 11, name: "Robert Blake" }] }))
+      .mockResolvedValueOnce(Response.json({
+        total_pages: 1,
+        results: [{ id: 42, title: "Busting", original_title: "Busting", release_date: "1974-05-01" }],
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(searchMoviesByPeople(["Elliott Gould", "Robert Blake"], 1970, 1979)).resolves.toEqual([
+      { tmdbId: 42, title: "Busting", originalTitle: "Busting", year: 1974 },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const discoverUrl = fetchMock.mock.calls[2][0] as URL;
+    expect(discoverUrl.pathname).toBe("/3/discover/movie");
+    expect(discoverUrl.searchParams.get("with_people")).toBe("10,11");
+    expect(discoverUrl.searchParams.get("primary_release_date.gte")).toBe("1970-01-01");
+    expect(discoverUrl.searchParams.get("primary_release_date.lte")).toBe("1979-12-31");
   });
 
   it.each(["If I Had Legs I'd Kick You", "Sex, Lies, and Videotape", "Kill Bill"])(

@@ -7,10 +7,15 @@ vi.mock("@/lib/catalog", () => ({
   findCatalogMovie: vi.fn(),
   saveMovie: vi.fn(),
 }));
-vi.mock("@/lib/movies", () => ({ getMovie: vi.fn(), getPosterPath: vi.fn(), searchMovies: vi.fn() }));
+vi.mock("@/lib/movies", () => ({
+  getMovie: vi.fn(),
+  getPosterPath: vi.fn(),
+  searchMovies: vi.fn(),
+  searchMoviesByPeople: vi.fn(),
+}));
 import { POST } from "./route";
 import { listCatalog, findCatalogMovie, saveMovie } from "@/lib/catalog";
-import { getMovie, getPosterPath, searchMovies } from "@/lib/movies";
+import { getMovie, getPosterPath, searchMovies, searchMoviesByPeople } from "@/lib/movies";
 import type { ChatReply } from "@/lib/chat-types";
 import type { Movie } from "@/lib/types";
 
@@ -65,6 +70,7 @@ describe("chat orchestration and confirmation", () => {
     vi.mocked(findCatalogMovie).mockResolvedValue(null);
     vi.mocked(saveMovie).mockResolvedValue(saved);
     vi.mocked(searchMovies).mockResolvedValue(matches);
+    vi.mocked(searchMoviesByPeople).mockResolvedValue(matches);
     vi.mocked(getMovie).mockResolvedValue(film);
     vi.mocked(getPosterPath).mockResolvedValue(null);
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => modelText()));
@@ -517,6 +523,52 @@ describe("chat orchestration and confirmation", () => {
     expect(result.movie).toEqual(film);
     expect(result.confirmationId).toEqual(expect.any(String));
     expect(saveMovie).not.toHaveBeenCalled();
+  });
+
+  it("searches a likely title from descriptive film clues", async () => {
+    const cruising = { ...film, tmdbId: 3, title: "Cruising", originalTitle: "Cruising", year: 1980 };
+    vi.mocked(searchMovies).mockResolvedValueOnce([{ tmdbId: 3, title: "Cruising", originalTitle: "Cruising", year: 1980 }]);
+    vi.mocked(getMovie).mockResolvedValueOnce(cruising);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(modelTool("search_movies", { title: "Cruising" }))
+      .mockResolvedValueOnce(modelText());
+    const result = await chat({
+      action: "message",
+      message: "I'm trying to find a film by William Friedkin from 1980. It's an undercover cop movie about the gay underground night club scene in New York.",
+    });
+
+    expect(searchMovies).toHaveBeenCalledExactlyOnceWith("Cruising");
+    expect(result.movie).toMatchObject({ title: "Cruising", year: 1980 });
+    expect(result.text).not.toContain("TMDB found no matching films");
+    const requestBody = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string);
+    expect(requestBody.instructions).toContain("search TMDB by that title rather than the full description");
+    expect(requestBody.instructions).toContain("try another plausible title or clue-based search");
+    expect(saveMovie).not.toHaveBeenCalled();
+  });
+
+  it("searches cast and year clues when the title is unknown", async () => {
+    const busting = { ...film, tmdbId: 3, title: "Busting", originalTitle: "Busting", year: 1974 };
+    vi.mocked(searchMoviesByPeople).mockResolvedValueOnce([
+      { tmdbId: 3, title: "Busting", originalTitle: "Busting", year: 1974 },
+    ]);
+    vi.mocked(getMovie).mockResolvedValueOnce(busting);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(modelTool("search_movies", {
+        title: null, people: ["Elliott Gould", "Robert Blake"], yearFrom: 1970, yearTo: 1979,
+      }))
+      .mockResolvedValueOnce(modelText());
+    const result = await chat({
+      action: "message",
+      message: "There was a 1970s movie starring Eliott Gould and Robert Blake as a cop or detective duo stopping crime. I don't remember the name or director though.",
+    });
+
+    expect(searchMoviesByPeople).toHaveBeenCalledExactlyOnceWith(["Elliott Gould", "Robert Blake"], 1970, 1979);
+    expect(searchMovies).not.toHaveBeenCalled();
+    expect(result.movie).toMatchObject({ title: "Busting", year: 1974 });
+    expect(saveMovie).not.toHaveBeenCalled();
+    const requestBody = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string);
+    const searchTool = requestBody.tools.find((tool: { name: string }) => tool.name === "search_movies");
+    expect(searchTool.parameters.properties.people).toEqual({ type: "array", items: { type: "string" } });
   });
 
   it.each(["If I Had Legs I'd Kick You", "Sex, Lies, and Videotape", "Kill Bill"])(

@@ -1,18 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MongoServerError } from "mongodb";
 import type { CatalogMovie } from "./types";
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), patch: vi.fn(), item: vi.fn(), create: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  connect: vi.fn(), close: vi.fn(), createIndex: vi.fn(), findOne: vi.fn(),
+  insertOne: vi.fn(), findOneAndUpdate: vi.fn(), deleteOne: vi.fn(), find: vi.fn(),
+  sort: vi.fn(), toArray: vi.fn(),
+}));
 vi.mock("server-only", () => ({}));
 vi.mock("./movies", () => ({ getSearchMetadata: vi.fn() }));
 vi.mock("./awards", async (importOriginal) => ({
   ...await importOriginal<typeof import("./awards")>(), getAwards: vi.fn(),
 }));
-vi.mock("@azure/cosmos", () => ({
-  CosmosClient: class {
-    database() { return { container: () => ({ item: mocks.item, items: { create: mocks.create } }) }; }
+vi.mock("mongodb", async (importOriginal) => ({
+  ...await importOriginal<typeof import("mongodb")>(),
+  MongoClient: class {
+    connect = mocks.connect;
+    close = mocks.close;
+    db() { return { collection: () => mocks }; }
   },
 }));
-import { saveMovie, updateAwards, updateFormats, updateSearchMetadata } from "./catalog";
+import { deleteMovie, findCatalogMovie, listCatalog, saveMovie, updateAwards, updateFormats, updateSearchMetadata } from "./catalog";
 import { getSearchMetadata } from "./movies";
 import { getAwards } from "./awards";
 import { AWARDS } from "./types";
@@ -24,177 +32,144 @@ const legacy: CatalogMovie = {
   wikidataId: null, sourceUrl: "https://www.themoviedb.org/movie/7",
   id: "tmdb-7", libraryId: "default", fetchedAt: "2026-01-01", savedAt: "2026-01-02",
 };
+const stored = { ...legacy, _id: "mongo-id", _revision: "v1" };
+const key = { id: "tmdb-7", libraryId: "default" };
 const metadata = { genres: ["Drama"], castNames: ["An Actor"] };
+const recognition = {
+  version: 1 as const, complete: true, checkedAt: "2026-03-01",
+  records: [{
+    body: "berlin" as const, category: "Golden Bear", legacyAwardId: "Q154590",
+    outcome: "nominated" as const, year: 2025, recipient: null, sourceUrl: "https://en.wikipedia.org",
+  }],
+};
+const latest = {
+  awards: AWARDS.map((award) => ({ ...award, status: "not-recorded" as const })),
+  awardRecognition: recognition, wikidataId: "Q1", awardWarning: null,
+};
 
-describe("explicit searchable-metadata update", () => {
+describe("MongoDB catalog", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.stubEnv("COSMOS_ENDPOINT", "https://test.documents.azure.com");
-    vi.stubEnv("COSMOS_KEY", "test-key");
-    mocks.item.mockReturnValue({ read: mocks.read, patch: mocks.patch });
-    mocks.read.mockResolvedValue({ resource: legacy });
-    mocks.patch.mockResolvedValue({ resource: { ...legacy, ...metadata } });
+    delete (globalThis as typeof globalThis & { cineVaultMongo?: unknown }).cineVaultMongo;
+    vi.stubEnv("MONGODB_URI", "mongodb://127.0.0.1:27017");
+    mocks.findOne.mockResolvedValue(stored);
+    mocks.findOneAndUpdate.mockResolvedValue({ ...stored, ...metadata });
+    mocks.find.mockReturnValue({ sort: mocks.sort });
+    mocks.sort.mockReturnValue({ toArray: mocks.toArray });
+    mocks.toArray.mockResolvedValue([stored]);
     vi.mocked(getSearchMetadata).mockResolvedValue(metadata);
+    vi.mocked(getAwards).mockResolvedValue(latest);
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  it("patches only missing search fields in the saved partition and preserves the snapshot", async () => {
-    const result = await updateSearchMetadata(7);
-    expect(mocks.item).toHaveBeenCalledExactlyOnceWith("tmdb-7", "default");
-    expect(getSearchMetadata).toHaveBeenCalledExactlyOnceWith(7);
-    expect(mocks.patch).toHaveBeenCalledExactlyOnceWith({
-      operations: [
-        { op: "add", path: "/genres", value: ["Drama"] },
-        { op: "add", path: "/castNames", value: ["An Actor"] },
-      ],
-      condition: "FROM c WHERE NOT IS_ARRAY(c.genres) AND NOT IS_ARRAY(c.castNames)",
-    });
-    expect(result).toEqual({ ...legacy, ...metadata });
-    expect(legacy).not.toHaveProperty("genres");
+  it("creates the uniqueness index and lists newest first without internal fields", async () => {
+    expect(await listCatalog()).toEqual([legacy]);
+    expect(mocks.createIndex).toHaveBeenCalledExactlyOnceWith({ libraryId: 1, id: 1 }, { unique: true });
+    expect(mocks.find).toHaveBeenCalledWith({ libraryId: "default" });
+    expect(mocks.sort).toHaveBeenCalledWith({ savedAt: -1 });
+    expect(await findCatalogMovie(7)).toEqual(legacy);
+    expect(mocks.connect).toHaveBeenCalledOnce();
   });
 
-  it("keeps existing search fields and guards against concurrently filled fields", async () => {
-    mocks.read.mockResolvedValue({ resource: { ...legacy, genres: ["Comedy"] } });
+  it("inserts a snapshot and handles duplicate saves without overwriting", async () => {
+    mocks.insertOne.mockResolvedValue({ acknowledged: true, insertedId: "mongo-id" });
+    const saved = await saveMovie(legacy, ["dvd"]);
+    expect(saved).toMatchObject({ ...legacy, formats: ["dvd"], savedAt: expect.any(String) });
+    expect(saved).not.toHaveProperty("_revision");
+    expect(mocks.insertOne).toHaveBeenCalledWith(expect.objectContaining({ ...key, formats: ["dvd"], _revision: expect.any(String) }));
+    mocks.insertOne.mockRejectedValue(new MongoServerError({ message: "duplicate", code: 11000 }));
+    mocks.findOne.mockResolvedValue({ ...stored, formats: ["dvd"] });
+    expect(await saveMovie(legacy, ["dvd"])).toEqual({ ...legacy, formats: ["dvd"] });
+    await expect(saveMovie(legacy, ["vhs"])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("deletes only the requested film and reports missing records", async () => {
+    mocks.deleteOne.mockResolvedValueOnce({ deletedCount: 1 }).mockResolvedValueOnce({ deletedCount: 0 });
+    await deleteMovie(7);
+    expect(mocks.deleteOne).toHaveBeenCalledWith(key);
+    await expect(deleteMovie(7)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("fills only missing metadata using an atomic missing-array guard", async () => {
+    mocks.findOne.mockResolvedValue({ ...stored, genres: ["Comedy"] });
+    mocks.findOneAndUpdate.mockResolvedValue({ ...stored, genres: ["Comedy"], castNames: metadata.castNames });
+    expect(await updateSearchMetadata(7)).toEqual({ ...legacy, genres: ["Comedy"], castNames: ["An Actor"] });
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
+      { ...key, castNames: { $not: { $type: "array" } } },
+      { $set: { castNames: ["An Actor"], _revision: expect.any(String) } },
+      { returnDocument: "after" },
+    );
+    mocks.findOne.mockResolvedValue({ ...stored, genres: [], castNames: [] });
     await updateSearchMetadata(7);
-    expect(mocks.patch).toHaveBeenCalledExactlyOnceWith({
-      operations: [{ op: "add", path: "/castNames", value: ["An Actor"] }],
-      condition: "FROM c WHERE NOT IS_ARRAY(c.castNames)",
-    });
-    mocks.patch.mockRejectedValueOnce({ code: 412 });
+    expect(getSearchMetadata).toHaveBeenCalledOnce();
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("does not overwrite concurrently filled metadata or recreate a deleted film", async () => {
+    mocks.findOneAndUpdate.mockResolvedValue(null);
     await expect(updateSearchMetadata(7)).rejects.toMatchObject({ status: 409 });
-  });
-
-  it("does not refetch or write complete records, including empty source arrays", async () => {
-    mocks.read.mockResolvedValue({ resource: { ...legacy, genres: [], castNames: [] } });
-    expect(await updateSearchMetadata(7)).toEqual({ ...legacy, genres: [], castNames: [] });
-    expect(getSearchMetadata).not.toHaveBeenCalled();
-    expect(mocks.patch).not.toHaveBeenCalled();
-  });
-
-  it("does not resurrect missing or concurrently deleted films", async () => {
-    mocks.read.mockRejectedValueOnce({ code: 404 });
+    mocks.findOne.mockResolvedValueOnce(stored).mockResolvedValueOnce(null);
     await expect(updateSearchMetadata(7)).rejects.toMatchObject({ status: 404 });
-    expect(getSearchMetadata).not.toHaveBeenCalled();
-    mocks.read.mockResolvedValueOnce({ resource: undefined });
-    await expect(updateSearchMetadata(7)).rejects.toMatchObject({ status: 404 });
-    mocks.patch.mockRejectedValueOnce({ code: 404 });
+    mocks.findOne.mockResolvedValueOnce(null);
     await expect(updateSearchMetadata(7)).rejects.toMatchObject({ status: 404 });
   });
 
-  it("leaves saved data untouched on upstream failure", async () => {
+  it("does not write metadata on upstream failure", async () => {
     vi.mocked(getSearchMetadata).mockRejectedValueOnce(new Error("TMDB unavailable"));
     await expect(updateSearchMetadata(7)).rejects.toThrow("TMDB unavailable");
-    expect(mocks.patch).not.toHaveBeenCalled();
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it("persists the validated AI summary and its version alongside the original deterministic plot", async () => {
-    const movie = {
-      ...legacy,
-      posterPath: "/poster.jpg",
-      aiPlotSummary: "A librarian discovers a hidden message in a film archive and joins a detective to investigate its mysterious origins.",
-      aiSummaryVersion: 1,
-    };
-    mocks.create.mockImplementationOnce(async (document: CatalogMovie) => ({ resource: document }));
-    const saved = await saveMovie(movie, ["dvd", "bluray"]);
-    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({
-      ...movie, formats: ["dvd", "bluray"], id: "tmdb-7", libraryId: "default", savedAt: expect.any(String),
-    });
-    expect(saved).toMatchObject({ plot: legacy.plot, aiPlotSummary: movie.aiPlotSummary, aiSummaryVersion: 1, posterPath: "/poster.jpg" });
-    expect(getSearchMetadata).not.toHaveBeenCalled();
-  });
-
-  it("updates only formats on a legacy record, guarded against concurrent changes", async () => {
-    mocks.read.mockResolvedValueOnce({ resource: { ...legacy, _etag: '"v1"' } });
-    mocks.patch.mockResolvedValueOnce({ resource: { ...legacy, formats: ["dvd", "vhs"] } });
-    const updated = await updateFormats(7, ["dvd", "vhs"], null);
-    expect(updated.formats).toEqual(["dvd", "vhs"]);
-    expect(mocks.patch).toHaveBeenCalledExactlyOnceWith({
-      operations: [{ op: "add", path: "/formats", value: ["dvd", "vhs"] }],
-      condition: 'FROM c WHERE c._etag = "\\"v1\\""',
-    });
-  });
-
-  it("rejects stale, concurrently changed, and deleted format updates", async () => {
-    mocks.read.mockResolvedValueOnce({ resource: { ...legacy, formats: ["dvd"], _etag: '"v1"' } });
-    await expect(updateFormats(7, ["vhs"], null)).rejects.toMatchObject({ status: 409 });
-    expect(mocks.patch).not.toHaveBeenCalled();
-    mocks.read.mockResolvedValueOnce({ resource: { ...legacy, _etag: '"v1"' } });
-    mocks.patch.mockRejectedValueOnce({ code: 412 });
+  it("updates formats with a revision guard and rejects stale versions", async () => {
+    mocks.findOneAndUpdate.mockResolvedValueOnce({ ...stored, formats: ["dvd"] });
+    expect((await updateFormats(7, ["dvd"], null)).formats).toEqual(["dvd"]);
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
+      { ...key, _revision: "v1" },
+      { $set: { formats: ["dvd"], _revision: expect.any(String) } },
+      { returnDocument: "after" },
+    );
+    mocks.findOne.mockResolvedValueOnce({ ...stored, formats: ["vhs"] });
     await expect(updateFormats(7, ["dvd"], null)).rejects.toMatchObject({ status: 409 });
-    mocks.read.mockRejectedValueOnce({ code: 404 });
+    mocks.findOneAndUpdate.mockResolvedValueOnce(null);
+    await expect(updateFormats(7, ["dvd"], null)).rejects.toMatchObject({ status: 409 });
+    mocks.findOne.mockResolvedValueOnce(stored).mockResolvedValueOnce(null);
+    mocks.findOneAndUpdate.mockResolvedValueOnce(null);
     await expect(updateFormats(7, ["dvd"], null)).rejects.toMatchObject({ status: 404 });
   });
 
-  const recognition = {
-    version: 1 as const, complete: true, checkedAt: "2026-03-01",
-    records: [{
-      body: "berlin" as const, category: "Golden Bear", legacyAwardId: "Q154590",
-      outcome: "nominated" as const, year: 2025, recipient: null, sourceUrl: "https://en.wikipedia.org",
-    }],
-  };
-  const latest = {
-    awards: AWARDS.map((award) => ({ ...award, status: "not-recorded" as const })),
-    awardRecognition: recognition, wikidataId: "Q1", awardWarning: null,
-  };
-
-  it("refreshes only award fields with a version guard, preserving existing wins and every other snapshot field", async () => {
+  it("refreshes awards with a revision guard while preserving existing wins and evidence", async () => {
     const previous = {
       body: "bafta" as const, category: "Best Actress", outcome: "nominated" as const,
-      year: 2026, recipient: "A Saved Nominee", sourceUrl: "https://en.wikipedia.org/w/index.php?oldid=1",
+      year: 2026, recipient: "A Saved Nominee", sourceUrl: "https://en.wikipedia.org",
     };
-    mocks.read.mockResolvedValueOnce({ resource: {
-      ...legacy, _etag: '"version-1"', aiPlotSummary: "Saved AI summary", ...metadata,
-      awards: [{ ...AWARDS[0], status: "won" }],
-      awardRecognition: { ...recognition, records: [previous] },
-    } });
-    vi.mocked(getAwards).mockResolvedValueOnce({
-      ...latest,
-      awardRecognition: {
-        ...recognition, aiExtractionVersion: 1,
-        records: recognition.records.map((record) => ({ ...record, evidence: "The film was nominated for the Golden Bear." })),
-      },
-    });
-    mocks.patch.mockResolvedValueOnce({ resource: legacy });
+    mocks.findOne.mockResolvedValue({ ...stored, awards: [{ ...AWARDS[0], status: "won" }],
+      awardRecognition: { ...recognition, records: [previous] } });
     await updateAwards(7);
-    expect(getAwards).toHaveBeenCalledExactlyOnceWith(7, null, null, true);
-    const patch = mocks.patch.mock.calls[0][0];
-    expect(patch.condition).toBe('FROM c WHERE c._etag = "\\"version-1\\""');
-    expect(patch.operations.map((operation: { path: string }) => operation.path)).toEqual([
-      "/awards", "/awardRecognition", "/awardWarning", "/wikidataId",
-    ]);
-    expect(patch.operations[0].value[0].status).toBe("won");
-    expect(patch.operations[1].value.records).toContainEqual(expect.objectContaining({
-      body: "academy", category: AWARDS[0].name, outcome: "won",
-    }));
-    expect(patch.operations[1].value.records).toContainEqual(previous);
-    expect(patch.operations[1].value.aiExtractionVersion).toBe(1);
-    expect(patch.operations[1].value.records[0].evidence).toBe("The film was nominated for the Golden Bear.");
-    expect(getSearchMetadata).not.toHaveBeenCalled();
-    expect(mocks.create).not.toHaveBeenCalled();
+    const [filter, update] = mocks.findOneAndUpdate.mock.calls[0];
+    expect(filter).toEqual({ ...key, _revision: "v1" });
+    expect(update.$set._revision).not.toBe("v1");
+    expect(update.$set.awards[0].status).toBe("won");
+    expect(update.$set.awardRecognition.records).toContainEqual(previous);
+    expect(update.$set.awardRecognition.records).toContainEqual(expect.objectContaining({ body: "academy", outcome: "won" }));
     expect(recognition.records).toHaveLength(1);
   });
 
-  it("does not write or erase saved evidence when award coverage is incomplete or upstream retrieval fails", async () => {
-    mocks.read.mockResolvedValue({ resource: { ...legacy, _etag: "v1" } });
-    vi.mocked(getAwards).mockResolvedValueOnce({
-      ...latest, awardRecognition: { ...recognition, complete: false },
-    });
+  it("does not write incomplete, failed, stale, or deleted award updates", async () => {
+    vi.mocked(getAwards).mockResolvedValueOnce({ ...latest, awardRecognition: { ...recognition, complete: false } });
     await expect(updateAwards(7)).rejects.toMatchObject({ status: 502 });
     vi.mocked(getAwards).mockRejectedValueOnce(new Error("provider down"));
     await expect(updateAwards(7)).rejects.toThrow("provider down");
-    expect(mocks.patch).not.toHaveBeenCalled();
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
+    mocks.findOneAndUpdate.mockResolvedValue(null);
+    await expect(updateAwards(7)).rejects.toMatchObject({ status: 409 });
+    mocks.findOne.mockResolvedValueOnce(stored).mockResolvedValueOnce(null);
+    await expect(updateAwards(7)).rejects.toMatchObject({ status: 404 });
   });
 
-  it("rejects missing, concurrently changed, or concurrently deleted saved films without recreating them", async () => {
-    mocks.read.mockRejectedValueOnce({ code: 404 });
-    await expect(updateAwards(7)).rejects.toMatchObject({ status: 404 });
-    expect(getAwards).not.toHaveBeenCalled();
-    mocks.read.mockResolvedValue({ resource: { ...legacy, _etag: "v1" } });
-    vi.mocked(getAwards).mockResolvedValue(latest);
-    mocks.patch.mockRejectedValueOnce({ code: 412 });
-    await expect(updateAwards(7)).rejects.toMatchObject({ status: 409 });
-    mocks.patch.mockRejectedValueOnce({ code: 404 });
-    await expect(updateAwards(7)).rejects.toMatchObject({ status: 404 });
-    expect(mocks.create).not.toHaveBeenCalled();
+  it("retries initialization after connection failures", async () => {
+    mocks.connect.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(listCatalog()).rejects.toThrow("unavailable");
+    await expect(listCatalog()).resolves.toEqual([legacy]);
+    expect(mocks.close).toHaveBeenCalledOnce();
   });
 });

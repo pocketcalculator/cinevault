@@ -15,6 +15,10 @@ const matchSchema = z.object({
   original_title: z.string(),
   release_date: z.string().nullish(),
 });
+const movieResultsSchema = z.object({
+  results: z.array(matchSchema),
+  total_pages: z.number().int().nonnegative(),
+});
 const detailsSchema = matchSchema.extend({
   poster_path: z.unknown().optional(),
   runtime: z.number().nonnegative().nullish(),
@@ -59,14 +63,48 @@ function tmdb<T>(path: string, schema: z.ZodType<T>, params: Record<string, stri
 export async function searchMovies(title: string): Promise<MovieMatch[]> {
   const parsed = titleSchema.safeParse(title);
   if (!parsed.success) throw new AppError(parsed.error.issues[0].message, 400);
-  const data = await tmdb(
-    "search/movie",
-    z.object({
-      results: z.array(matchSchema),
-      total_pages: z.number().int().nonnegative(),
-    }),
-    { query: parsed.data, include_adult: "false" },
-  );
+  const data = await tmdb("search/movie", movieResultsSchema, { query: parsed.data, include_adult: "false" });
+  return data.results.map((movie) => ({
+    tmdbId: movie.id,
+    title: movie.title,
+    originalTitle: movie.original_title,
+    year: releaseYear(movie.release_date),
+  }));
+}
+
+export async function searchMoviesByPeople(
+  people: string[],
+  yearFrom?: number | null,
+  yearTo?: number | null,
+): Promise<MovieMatch[]> {
+  const parsedPeople = z.array(z.string().trim().min(1).max(100)).min(1).max(5).safeParse(people);
+  if (!parsedPeople.success || (yearFrom != null && (!Number.isInteger(yearFrom) || yearFrom < 1800 || yearFrom > 2100)) ||
+    (yearTo != null && (!Number.isInteger(yearTo) || yearTo < 1800 || yearTo > 2100)) ||
+    (yearFrom != null && yearTo != null && yearFrom > yearTo)) {
+    throw new AppError("Supply valid cast names and an inclusive year range.", 400);
+  }
+  const personSchema = z.object({
+    results: z.array(z.object({ id: z.number().int().positive(), name: z.string().min(1) })),
+  });
+  const normalize = (name: string) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const peopleResults = await Promise.all(parsedPeople.data.map((person) =>
+    tmdb("search/person", personSchema, { query: person }),
+  ));
+  const personIds = peopleResults.map((data, index) => {
+    const query = normalize(parsedPeople.data[index]);
+    const match = data.results.find(({ name }) => normalize(name) === query) ?? data.results[0];
+    return match?.id;
+  });
+  const resolvedPersonIds = personIds.filter((id): id is number => id !== undefined);
+  if (resolvedPersonIds.length !== personIds.length) return [];
+
+  const params: Record<string, string> = {
+    include_adult: "false",
+    with_people: [...new Set(resolvedPersonIds)].join(","),
+  };
+  if (yearFrom != null) params["primary_release_date.gte"] = `${yearFrom}-01-01`;
+  if (yearTo != null) params["primary_release_date.lte"] = `${yearTo}-12-31`;
+  const data = await tmdb("discover/movie", movieResultsSchema, params);
   return data.results.map((movie) => ({
     tmdbId: movie.id,
     title: movie.title,

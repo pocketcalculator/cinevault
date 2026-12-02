@@ -6,7 +6,7 @@ import { azureResponse } from "./azure";
 import { findCatalogMovie, listCatalog, saveMovie } from "./catalog";
 import { AppError } from "./errors";
 import { titleSchema } from "./film";
-import { getMovie, getPosterPath, searchMovies } from "./movies";
+import { getMovie, getPosterPath, searchMovies, searchMoviesByPeople } from "./movies";
 import type { ChatReply } from "./chat-types";
 import type { Movie, MovieMatch } from "./types";
 import { AWARDS, AWARD_BODIES } from "./types";
@@ -51,9 +51,19 @@ const tools = [
   },
   {
     type: "function", name: "search_movies",
-    description: "Search TMDB for a movie title. Returns candidates for the user to select. Required before proposing a film not in the catalog.",
+    description: "Search TMDB by likely film title, or by cast members and year clues when the title is unknown. Returns candidates for the user to select. Required before proposing a film not in the catalog.",
     strict: true,
-    parameters: { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false },
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: ["string", "null"] },
+        people: { type: "array", items: { type: "string" } },
+        yearFrom: { type: ["integer", "null"] },
+        yearTo: { type: ["integer", "null"] },
+      },
+      required: ["title", "people", "yearFrom", "yearTo"],
+      additionalProperties: false,
+    },
   },
   {
     type: "function", name: "search_catalog",
@@ -90,6 +100,7 @@ const instructions = [
   "Use check_ownership on this turn for every ownership question. Do not rely on history for current ownership.",
   "No title matches means only no matching saved title; mention aliases and remakes if uncertain. Never imply a catalog outage means not owned.",
   "For an add or lookup, search_movies first. Do not invent IDs, titles, years, metadata, or ownership.",
+  "When a user describes a film without naming it, identify the most likely title from clues such as director, year, plot, or setting, then search TMDB by that title rather than the full description. If the title is unknown but the user names cast members, search_movies can search by those names and inclusive year bounds. Correct obvious spelling variations in names. If a search returns no candidates, try another plausible title or clue-based search before reporting no match. Do not present an unverified guess as fact.",
   "A title by itself or a question about a film's details is a lookup. Search for the film and show its details when unambiguous.",
   "For multiple candidates, ask the user to choose the correct film and release year using the candidate buttons.",
   "Only get_movie_details when the film/year is unambiguous or selected. For an already saved film, say it is in the catalog.",
@@ -219,16 +230,32 @@ async function executeTool(session: Session, name: string, rawArguments: string)
       note: "Only confirmed matches are listed; at most 20 are shown. Unknown entries could also match. Nothing was changed. Ask the user to refine filters if truncated.",
     };
   }
-  if (name === "check_ownership" || name === "search_movies") {
+  if (name === "search_movies") {
+    const parsed = z.object({
+      title: titleSchema.nullable().optional(),
+      people: z.array(z.string().trim().min(1).max(100)).max(5).optional(),
+      yearFrom: z.number().int().min(1800).max(2100).nullable().optional(),
+      yearTo: z.number().int().min(1800).max(2100).nullable().optional(),
+    }).strict().safeParse(args);
+    if (!parsed.success || (parsed.data.yearFrom != null && parsed.data.yearTo != null &&
+      parsed.data.yearFrom > parsed.data.yearTo)) {
+      throw new AppError("The assistant supplied invalid film search clues. Try rephrasing.", 502);
+    }
+    const people = parsed.data.people ?? [];
+    if (parsed.data.title == null && !people.length) {
+      throw new AppError("Supply a film title or cast member to search TMDB.", 502);
+    }
+    session.catalogSearch = undefined;
+    session.matches = (await (parsed.data.title
+      ? searchMovies(parsed.data.title)
+      : searchMoviesByPeople(people, parsed.data.yearFrom, parsed.data.yearTo))).slice(0, 20);
+    session.pending = null;
+    session.suggestedFormat = undefined;
+    return { movies: session.matches, source: "TMDB", note: "Select the correct film and year. Nothing has been saved." };
+  }
+  if (name === "check_ownership") {
     const parsed = z.object({ title: titleSchema }).strict().safeParse(args);
     if (!parsed.success) throw new AppError("The assistant supplied an invalid film title. Try rephrasing.", 502);
-    if (name === "search_movies") {
-      session.catalogSearch = undefined;
-      session.matches = (await searchMovies(parsed.data.title)).slice(0, 20);
-      session.pending = null;
-      session.suggestedFormat = undefined;
-      return { movies: session.matches, source: "TMDB", note: "Select the correct film and year. Nothing has been saved." };
-    }
     const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     session.catalogSearch = undefined;
     session.suggestedFormat = undefined;
