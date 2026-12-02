@@ -8,13 +8,14 @@ export async function fetchJson<T>(
   schema: z.ZodType<T>,
   source: string,
   headers: Record<string, string> = {},
+  revalidate = 86_400,
 ): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
       headers,
       signal: AbortSignal.timeout(12_000),
-      next: { revalidate: 86_400 },
+      next: { revalidate },
     });
   } catch (error) {
     unstable_rethrow(error);

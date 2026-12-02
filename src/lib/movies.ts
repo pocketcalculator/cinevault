@@ -1,10 +1,13 @@
 import "server-only";
 import { z } from "zod";
 import { AppError } from "./errors";
-import { concisePlot, releaseYear, titleSchema } from "./film";
+import { concisePlot, posterUrl, releaseYear, titleSchema } from "./film";
 import { fetchJson } from "./http";
 import { getAwards } from "./awards";
-import type { Movie, MovieMatch } from "./types";
+import { getPlotSummary } from "./plot-summary";
+import type { Movie, MovieMatch, SearchMetadata } from "./types";
+
+const genresSchema = z.array(z.object({ name: z.string().min(1) }));
 
 const matchSchema = z.object({
   id: z.number().int().positive(),
@@ -13,9 +16,11 @@ const matchSchema = z.object({
   release_date: z.string().nullish(),
 });
 const detailsSchema = matchSchema.extend({
+  poster_path: z.unknown().optional(),
   runtime: z.number().nonnegative().nullish(),
   overview: z.string().nullish(),
   production_countries: z.array(z.object({ name: z.string() })),
+  genres: genresSchema,
   credits: z.object({
     crew: z.array(z.object({ name: z.string(), job: z.string() })),
     cast: z.array(z.object({
@@ -30,6 +35,13 @@ const detailsSchema = matchSchema.extend({
     imdb_id: z.string().nullish(),
   }),
 });
+
+function searchMetadata(data: { genres: { name: string }[]; credits: { cast: { name: string }[] } }): SearchMetadata {
+  return {
+    genres: [...new Set(data.genres.map(({ name }) => name))],
+    castNames: [...new Set(data.credits.cast.map(({ name }) => name))],
+  };
+}
 
 function tmdb<T>(path: string, schema: z.ZodType<T>, params: Record<string, string> = {}) {
   const token = process.env.TMDB_READ_ACCESS_TOKEN?.trim();
@@ -74,25 +86,43 @@ export async function getMovie(tmdbId: number): Promise<Movie> {
     seen.add(actor.id);
     return true;
   }).slice(0, 5).map(({ name, character }) => ({ name, character }));
-  const awards = await getAwards(
-    tmdbId,
-    data.external_ids.wikidata_id ?? null,
-    data.external_ids.imdb_id ?? null,
-  );
+  const [awards, aiSummary] = await Promise.all([
+    getAwards(tmdbId, data.external_ids.wikidata_id ?? null, data.external_ids.imdb_id ?? null),
+    getPlotSummary({ tmdbId: data.id, title: data.title, year: releaseYear(data.release_date), overview: data.overview }),
+  ]);
   return {
     tmdbId: data.id,
     title: data.title,
     originalTitle: data.original_title,
     year: releaseYear(data.release_date),
+    posterPath: typeof data.poster_path === "string" && posterUrl(data.poster_path) ? data.poster_path : null,
     runtimeMinutes: data.runtime && data.runtime > 0 ? data.runtime : null,
     countries: [...new Set(data.production_countries.map(({ name }) => name))],
     directors: [...new Set(
       data.credits.crew.filter(({ job }) => job === "Director").map(({ name }) => name),
     )],
     actors,
+    ...searchMetadata(data),
     ...concisePlot(data.overview),
+    ...aiSummary,
     ...awards,
     sourceUrl: `https://www.themoviedb.org/movie/${data.id}`,
     fetchedAt: new Date().toISOString(),
   };
+}
+
+export async function getPosterPath(tmdbId: number): Promise<string | null> {
+  const data = await tmdb(`movie/${tmdbId}`, z.object({ id: z.number().int().positive(), poster_path: z.unknown().optional() }));
+  if (data.id !== tmdbId) throw new AppError("TMDB returned metadata for a different film.", 502);
+  return typeof data.poster_path === "string" && posterUrl(data.poster_path) ? data.poster_path : null;
+}
+
+export async function getSearchMetadata(tmdbId: number): Promise<SearchMetadata> {
+  const data = await tmdb(`movie/${tmdbId}`, z.object({
+    id: z.number().int().positive(),
+    genres: genresSchema,
+    credits: z.object({ cast: z.array(z.object({ name: z.string().min(1) })) }),
+  }), { append_to_response: "credits" });
+  if (data.id !== tmdbId) throw new AppError("TMDB returned metadata for a different film.", 502);
+  return searchMetadata(data);
 }

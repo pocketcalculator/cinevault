@@ -41,8 +41,8 @@ export async function POST(request: Request) {
     if (!signatures[mimeType](image)) {
       throw new AppError("The file does not match its image format. Choose a valid JPEG, PNG, or WebP photo.", 415);
     }
-    const title = await identifyCover(image, mimeType);
-    return Response.json({ title }, { headers: { "Cache-Control": "no-store" } });
+    const identification = await identifyCover(image, mimeType);
+    return Response.json(identification, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);
   }

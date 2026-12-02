@@ -1,0 +1,29 @@
+{
+  "dateUtc": "2026-12-02",
+  "scope": "One live run against the existing Azure deployment with synthetic data; not a statistical accuracy estimate.",
+  "reportedModel": "gpt-4.1-mini",
+  "sourceHashesSha256": {
+    "src/lib/chat.ts": "ebb66032210da7ec16adde0a2304413ebcb355acdd76010cd1bba968b308d11f",
+    "src/lib/cover.ts": "c3066f14e38cf12b963348d65266ef8bf11d27370297edf7bb4e3f4212def342",
+    "src/lib/plot-summary.ts": "6996b831b8c8f59d3afb566914b7d2b2dd1eeeeaf57cc979dd7ae7f819b87b14",
+    "src/lib/award-prose.ts": "e7da6d42a362cc3f9a5daff43b93d92100feaf8a40aa90589e120549ce18cf27",
+    "evals/model.live.ts": "e9dbae5501b6588caeb46d26582994871202fd155250cfbbb640829285a0a20a"
+  },
+  "requests": 10,
+  "usage": { "responsesWithUsage": 10, "inputTokens": 8781, "outputTokens": 326 },
+  "automatedResults": {
+    "ownership": "pass",
+    "catalogFilters": "pass",
+    "explicitConfirmation": "pass",
+    "syntheticTextCover": "pass",
+    "blankCover": "fail: model returned a film title for a blank image",
+    "plotFormat": "pass",
+    "awardExtraction": "pass"
+  },
+  "manualReview": {
+    "plotFaithfulness": "Needs review: the generated summary may imply the message's origins were uncovered, while the source only says they were investigated.",
+    "spoilers": "No ending or revelation appears in the synthetic source or generated summary.",
+    "awardEvidence": "Both records match the outcomes in the synthetic source sentences.",
+    "coverScope": "The positive image is a synthetic text-only cover, not a real DVD or Blu-ray case."
+  }
+}
