@@ -270,7 +270,7 @@ describe("chat orchestration and confirmation", () => {
     const result = await chat({
       action: "confirm", formats: ["dvd"], sessionId: review.sessionId, confirmationId: review.confirmationId,
     });
-    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(generated, ["dvd"]);
+    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(generated, ["dvd"], undefined);
     expect(result.saved).toBe(true);
     expect(result.movie).toEqual(saved);
     expect(fetch).not.toHaveBeenCalled();
@@ -287,7 +287,7 @@ describe("chat orchestration and confirmation", () => {
     }
     expect(saveMovie).not.toHaveBeenCalled();
     await chat({ action: "confirm", sessionId: review.sessionId, confirmationId: review.confirmationId, formats: ["dvd", "vhs"] });
-    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["dvd", "vhs"]);
+    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["dvd", "vhs"], undefined);
   });
 
   it("carries a cover format suggestion through disambiguation and allows correction", async () => {
@@ -295,7 +295,7 @@ describe("chat orchestration and confirmation", () => {
     const review = await chat({ action: "select", sessionId: initial.sessionId, tmdbId: 1 });
     expect(review.suggestedFormat).toBe("dvd");
     await chat({ action: "confirm", sessionId: review.sessionId, confirmationId: review.confirmationId, formats: ["bluray", "digital"] });
-    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["bluray", "digital"]);
+    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["bluray", "digital"], undefined);
   });
 
   it("keeps a cover suggestion when a follow-up selects a candidate, but not for a new search", async () => {
@@ -306,6 +306,49 @@ describe("chat orchestration and confirmation", () => {
     vi.mocked(fetch).mockResolvedValueOnce(modelTool("search_movies", { title: "Another film" })).mockResolvedValueOnce(modelText());
     const another = await chat({ action: "message", sessionId: initial.sessionId, message: "Find Another film" });
     expect(another.suggestedFormat).toBeUndefined();
+  });
+
+  it("carries screen suggestions through candidate review but saves only the corrected confirmation value", async () => {
+    const initial = await chat({ action: "cover", title: "The Archive", format: "dvd", dvdScreenFormat: "widescreen" });
+    expect(initial.suggestedDvdScreenFormat).toBe("widescreen");
+    const review = await chat({ action: "select", sessionId: initial.sessionId, tmdbId: 1 });
+    expect(review.suggestedDvdScreenFormat).toBe("widescreen");
+    expect(saveMovie).not.toHaveBeenCalled();
+    expect((await post({
+      action: "confirm", sessionId: review.sessionId, confirmationId: review.confirmationId,
+      formats: ["bluray"], dvdScreenFormat: "widescreen",
+    })).status).toBe(400);
+    await chat({
+      action: "confirm", sessionId: review.sessionId, confirmationId: review.confirmationId,
+      formats: ["dvd"], dvdScreenFormat: "both",
+    });
+    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["dvd"], "both");
+  });
+
+  it("allows clearing a screen suggestion and does not carry it to new searches or non-DVD media", async () => {
+    const initial = await chat({ action: "cover", title: "The Archive", format: "dvd", dvdScreenFormat: "fullscreen" });
+    const review = await chat({ action: "select", sessionId: initial.sessionId, tmdbId: 1 });
+    await chat({
+      action: "confirm", sessionId: review.sessionId, confirmationId: review.confirmationId,
+      formats: ["dvd"], dvdScreenFormat: null,
+    });
+    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["dvd"], null);
+    const another = await chat({ action: "cover", title: "The Archive", dvdScreenFormat: "both" });
+    expect(another.suggestedDvdScreenFormat).toBe("both");
+    const lookup = await chat({ action: "lookup", sessionId: another.sessionId, title: "Another film" });
+    expect(lookup.suggestedDvdScreenFormat).toBeUndefined();
+    const nonDvd = await chat({ action: "cover", title: "The Archive", format: "vhs", dvdScreenFormat: "both" });
+    expect(nonDvd.suggestedDvdScreenFormat).toBeUndefined();
+  });
+
+  it("does not overwrite different screen details if the film was concurrently saved", async () => {
+    const review = await beginReview();
+    vi.mocked(findCatalogMovie).mockResolvedValueOnce({ ...saved, formats: ["dvd"], dvdScreenFormat: "fullscreen" });
+    expect((await post({
+      action: "confirm", sessionId: review.sessionId, confirmationId: review.confirmationId,
+      formats: ["dvd"], dvdScreenFormat: "widescreen",
+    })).status).toBe(409);
+    expect(saveMovie).not.toHaveBeenCalled();
   });
 
   it("does not silently discard formats if another request saved the film first", async () => {
@@ -650,7 +693,7 @@ describe("chat orchestration and confirmation", () => {
       expect(review.confirmationId).toEqual(expect.any(String));
       expect(saveMovie).not.toHaveBeenCalled();
       await chat({ action: "confirm", formats: ["dvd"], sessionId: review.sessionId, confirmationId: review.confirmationId });
-      expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["dvd"]);
+      expect(saveMovie).toHaveBeenCalledExactlyOnceWith(film, ["dvd"], undefined);
       expect(fetch).not.toHaveBeenCalled();
     },
   );

@@ -9,8 +9,9 @@ import FilmDetails from "./film-details";
 import ChatPanel from "./chat-panel";
 import CatalogFilterForm from "./catalog-filters";
 import { filterCatalog, incompleteSearchWarning, needsSearchMetadata, type CatalogFilters } from "@/lib/catalog-filters";
-import { FORMAT_LABELS, type Format } from "@/lib/formats";
+import { DVD_SCREEN_FORMAT_LABELS, FORMAT_LABELS, type DvdScreenFormat, type Format } from "@/lib/formats";
 import FormatSelector from "./format-selector";
+import DvdScreenFormatSelector from "./dvd-screen-format-selector";
 
 function movieLabel(movie: MovieMatch) {
   return `${movie.title} (${movie.year ?? "year unknown"})`;
@@ -19,15 +20,19 @@ function movieLabel(movie: MovieMatch) {
 function FormatEditor({ entry, busy, onUpdate }: {
   entry: CatalogMovie;
   busy: boolean;
-  onUpdate: (entry: CatalogMovie, formats: Format[]) => Promise<void>;
+  onUpdate: (entry: CatalogMovie, formats: Format[], dvdScreenFormat: DvdScreenFormat | null) => Promise<void>;
 }) {
   const [formats, setFormats] = useState<Format[]>(entry.formats ?? []);
-  const unchanged = formats.length === (entry.formats?.length ?? 0) && formats.every((format) => entry.formats?.includes(format));
+  const [dvdScreenFormat, setDvdScreenFormat] = useState<DvdScreenFormat | null>(entry.dvdScreenFormat ?? null);
+  const selectedScreenFormat = formats.includes("dvd") ? dvdScreenFormat : null;
+  const unchanged = formats.length === (entry.formats?.length ?? 0) && formats.every((format) => entry.formats?.includes(format)) &&
+    selectedScreenFormat === (entry.dvdScreenFormat ?? null);
   return (
     <div className="catalog-formats">
       <p className="small muted">Saved formats: {entry.formats?.length ? entry.formats.map((format) => FORMAT_LABELS[format]).join(", ") : "Not recorded"}</p>
       <FormatSelector value={formats} onChange={setFormats} disabled={busy} />
-      <button className="secondary" disabled={busy || !formats.length || unchanged} onClick={() => void onUpdate(entry, formats)}>Update formats</button>
+      {formats.includes("dvd") && <DvdScreenFormatSelector value={dvdScreenFormat} onChange={setDvdScreenFormat} disabled={busy} />}
+      <button className="secondary" disabled={busy || !formats.length || unchanged} onClick={() => void onUpdate(entry, formats, selectedScreenFormat)}>Update formats</button>
     </div>
   );
 }
@@ -41,6 +46,7 @@ export default function CineVault() {
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<"chat" | "catalog">("chat");
   const [catalogFilters, setCatalogFilters] = useState<CatalogFilters>({});
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,6 +73,31 @@ export default function CineVault() {
       setCatalogError(error instanceof Error ? error.message : "Could not load your catalog.");
     } finally {
       setCatalogLoading(false);
+    }
+  }
+
+  async function exportCatalog() {
+    if (exporting) return;
+    setExporting(true);
+    setError("");
+    try {
+      const response = await fetch("/api/catalog/export", { cache: "no-store" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error || "Could not export your catalog. Please try again.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "cinevault-catalog.csv";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not export your catalog. Please try again.");
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -106,27 +137,7 @@ export default function CineVault() {
     }
   }
 
-  async function refreshAwards(entry: CatalogMovie) {
-    if (busy || !window.confirm(`Update awards and nominations for ${movieLabel(entry)} from Wikidata and Wikipedia? Prose-only sources may use paid Azure AI extraction. Other saved details will not change.`)) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const { movie } = await api<{ movie: CatalogMovie }>("/api/catalog/awards", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tmdbId: entry.tmdbId }),
-      });
-      setCatalog((current) => current.map((film) => film.tmdbId === movie.tmdbId ? movie : film));
-      setNotice(`Awards updated for ${movie.title}. Other saved details were preserved.`);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not update awards.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function updateFormats(entry: CatalogMovie, formats: Format[]) {
+  async function updateFormats(entry: CatalogMovie, formats: Format[], dvdScreenFormat: DvdScreenFormat | null) {
     if (busy) return;
     setBusy(true);
     setError("");
@@ -135,7 +146,10 @@ export default function CineVault() {
       const { movie } = await api<{ movie: CatalogMovie }>("/api/catalog/formats", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tmdbId: entry.tmdbId, formats, expectedFormats: entry.formats ?? null }),
+        body: JSON.stringify({
+          tmdbId: entry.tmdbId, formats, expectedFormats: entry.formats ?? null,
+          dvdScreenFormat, expectedDvdScreenFormat: entry.dvdScreenFormat ?? null,
+        }),
       });
       setCatalog((current) => current.map((film) => film.tmdbId === movie.tmdbId ? movie : film));
       setNotice(`Formats updated for ${movie.title}.`);
@@ -148,7 +162,6 @@ export default function CineVault() {
 
   const filteredCatalog = filterCatalog(catalog, catalogFilters);
   const missingMetadataCount = catalog.filter(needsSearchMetadata).length;
-  const missingAwardsCount = catalog.filter((entry) => !entry.awardRecognition).length;
 
   return (
     <div className="app-shell">
@@ -183,8 +196,14 @@ export default function CineVault() {
           <section className="panel catalog-panel" aria-label="Saved DVD catalog">
             <div className="section-heading">
               <div><p className="eyebrow">The collection</p><h2>Films worth keeping.</h2></div>
-              <button className="secondary" onClick={refreshCatalog} disabled={catalogLoading || busy}>Refresh catalog</button>
+              <div className="catalog-actions">
+                <button className="secondary" onClick={refreshCatalog} disabled={catalogLoading || busy}>Refresh catalog</button>
+                <button className="secondary" onClick={() => void exportCatalog()} disabled={catalogLoading || busy || exporting}>
+                  {exporting ? "Exporting..." : "Export CSV"}
+                </button>
+              </div>
             </div>
+            <p className="small muted">Export CSV downloads all saved films, regardless of the filters below.</p>
             {catalogError ? (
               <p className="notice error" role="alert">{catalogError}</p>
             ) : catalogLoading ? (
@@ -204,12 +223,6 @@ export default function CineVault() {
               {filteredCatalog.unknownCount > 0 && (
                 <p className="notice warning" role="status">{incompleteSearchWarning(filteredCatalog.unknownCount)}</p>
               )}
-              {missingAwardsCount > 0 && (
-                <p className="notice warning">
-                  {missingAwardsCount} saved film{missingAwardsCount === 1 ? " needs" : "s need"} expanded awards coverage.
-                  Clear filters, expand an entry and select Update awards. Nothing is updated automatically.
-                </p>
-              )}
               {!filteredCatalog.movies.length && <p className="notice">No saved films could be confirmed as matching these filters.</p>}
               <div className="catalog-list">
                 {filteredCatalog.movies.map((entry) => (
@@ -219,17 +232,21 @@ export default function CineVault() {
                         <span className="catalog-title">{entry.title}</span>
                         <span className="muted">{entry.year ?? "Year unknown"}</span>
                         <span className="small muted">{entry.directors.join(", ") || "Director unknown"}</span>
-                        <span className="small muted">{entry.formats?.length ? entry.formats.map((format) => FORMAT_LABELS[format]).join(", ") : "Format not recorded"}</span>
+                        <span className="small muted">
+                          {entry.formats?.length ? entry.formats.map((format) =>
+                            format === "dvd" && entry.dvdScreenFormat
+                              ? `DVD \u00b7 ${DVD_SCREEN_FORMAT_LABELS[entry.dvdScreenFormat]}`
+                              : FORMAT_LABELS[format],
+                          ).join(", ") : "Format not recorded"}
+                        </span>
                       </summary>
                       <div className="catalog-details">
                         <FilmDetails movie={entry} />
                         <p className="small muted">Saved {new Date(entry.savedAt).toLocaleDateString()}</p>
-                        <FormatEditor key={JSON.stringify(entry.formats ?? null)} entry={entry} busy={busy} onUpdate={updateFormats} />
+                        <FormatEditor key={JSON.stringify([entry.formats ?? null, entry.dvdScreenFormat ?? null])} entry={entry} busy={busy} onUpdate={updateFormats} />
                         {needsSearchMetadata(entry) && (
                           <button className="secondary" disabled={busy} onClick={() => updateMetadata(entry)}>Update searchable metadata</button>
                         )}
-                        {" "}
-                        <button className="secondary" disabled={busy} onClick={() => refreshAwards(entry)}>Update awards</button>
                         {" "}
                         <button className="secondary danger" disabled={busy} onClick={() => removeMovie(entry)}>Remove from catalog</button>
                       </div>

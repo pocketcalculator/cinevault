@@ -1,4 +1,4 @@
-import type { Format } from "./formats";
+import type { DvdScreenFormat, Format } from "./formats";
 
 export const AWARDS = [
   { id: "Q102427", name: "Academy Award for Best Picture" },
@@ -55,6 +55,7 @@ export type SearchMetadata = {
 
 export type Movie = MovieMatch & Partial<SearchMetadata> & {
   formats?: Format[];
+  dvdScreenFormat?: DvdScreenFormat | null;
   posterPath?: string | null;
   runtimeMinutes: number | null;
   countries: string[];

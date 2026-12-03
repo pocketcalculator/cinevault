@@ -47,7 +47,7 @@ describe("catalog writes", () => {
     vi.mocked(getMovie).mockResolvedValue(generated);
     vi.mocked(saveMovie).mockResolvedValue(saved);
     expect((await POST(request('{"tmdbId":1,"formats":["dvd","bluray"]}'))).status).toBe(201);
-    expect(saveMovie).toHaveBeenCalledWith(generated, ["dvd", "bluray"]);
+    expect(saveMovie).toHaveBeenCalledWith(generated, ["dvd", "bluray"], undefined);
   });
 
   it("does not duplicate or re-fetch an already saved film", async () => {
@@ -56,5 +56,16 @@ describe("catalog writes", () => {
     expect((await POST(request('{"tmdbId":1,"formats":["bluray"]}'))).status).toBe(409);
     expect(getMovie).not.toHaveBeenCalled();
     expect(saveMovie).not.toHaveBeenCalled();
+  });
+
+  it("accepts reviewed DVD screen metadata but rejects it for other media", async () => {
+    vi.mocked(findCatalogMovie).mockResolvedValue(null);
+    vi.mocked(getMovie).mockResolvedValue(movie);
+    vi.mocked(saveMovie).mockResolvedValue({ ...saved, dvdScreenFormat: "both" });
+    expect((await POST(request('{"tmdbId":1,"formats":["dvd"],"dvdScreenFormat":"both"}'))).status).toBe(201);
+    expect(saveMovie).toHaveBeenCalledWith(movie, ["dvd"], "both");
+    expect((await POST(request('{"tmdbId":1,"formats":["bluray"],"dvdScreenFormat":"widescreen"}'))).status).toBe(400);
+    vi.mocked(findCatalogMovie).mockResolvedValue({ ...saved, dvdScreenFormat: "fullscreen" });
+    expect((await POST(request('{"tmdbId":1,"formats":["dvd"],"dvdScreenFormat":"both"}'))).status).toBe(409);
   });
 });

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { updateFormats } from "@/lib/catalog";
 import { AppError, errorResponse, requireSameOrigin } from "@/lib/errors";
-import { formatsSchema } from "@/lib/formats";
+import { dvdScreenFormatSchema, formatsSchema } from "@/lib/formats";
 
 export async function POST(request: Request) {
   try {
@@ -37,9 +37,16 @@ export async function POST(request: Request) {
       tmdbId: z.number().int().positive().max(2147483647),
       formats: formatsSchema,
       expectedFormats: formatsSchema.nullable(),
-    }).strict().safeParse(body);
+      dvdScreenFormat: dvdScreenFormatSchema.nullable().optional(),
+      expectedDvdScreenFormat: dvdScreenFormatSchema.nullable().optional(),
+    }).strict()
+      .refine((value) => !value.dvdScreenFormat || value.formats.includes("dvd"))
+      .refine((value) => (value.dvdScreenFormat === undefined) === (value.expectedDvdScreenFormat === undefined))
+      .safeParse(body);
     if (!parsed.success) throw new AppError("Supply a valid saved film and formats.", 400);
-    return Response.json({ movie: await updateFormats(parsed.data.tmdbId, parsed.data.formats, parsed.data.expectedFormats) }, {
+    const data = parsed.data;
+    return Response.json({ movie: await updateFormats(data.tmdbId, data.formats, data.expectedFormats,
+      data.dvdScreenFormat === undefined ? undefined : { value: data.dvdScreenFormat, expected: data.expectedDvdScreenFormat ?? null }) }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {

@@ -90,6 +90,40 @@ describe("MongoDB catalog", () => {
     await expect(deleteMovie(7)).rejects.toMatchObject({ status: 404 });
   });
 
+  it("persists reviewed DVD screen metadata and does not silently replace it on duplicate saves", async () => {
+    mocks.insertOne.mockResolvedValueOnce({ acknowledged: true, insertedId: "mongo-id" });
+    expect(await saveMovie(legacy, ["dvd", "digital"], "both")).toMatchObject({ dvdScreenFormat: "both" });
+    expect(mocks.insertOne).toHaveBeenCalledWith(expect.objectContaining({ dvdScreenFormat: "both", formats: ["dvd", "digital"] }));
+    mocks.insertOne.mockRejectedValue(new MongoServerError({ message: "duplicate", code: 11000 }));
+    mocks.findOne.mockResolvedValue({ ...stored, formats: ["dvd"], dvdScreenFormat: "fullscreen" });
+    await expect(saveMovie(legacy, ["dvd"], "widescreen")).rejects.toMatchObject({ status: 409 });
+    expect((await saveMovie(legacy, ["dvd"])).dvdScreenFormat).toBe("fullscreen");
+    await expect(saveMovie(legacy, ["digital"], "both")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("edits and clears DVD screen metadata with a revision guard and rejects stale screen values", async () => {
+    mocks.findOne.mockResolvedValue({ ...stored, formats: ["dvd"], dvdScreenFormat: "widescreen" });
+    await updateFormats(7, ["dvd"], ["dvd"], { value: "both", expected: "widescreen" });
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
+      { ...key, _revision: "v1" },
+      { $set: { formats: ["dvd"], dvdScreenFormat: "both", _revision: expect.any(String) } },
+      { returnDocument: "after" },
+    );
+    await updateFormats(7, ["dvd"], ["dvd"], { value: null, expected: "widescreen" });
+    expect(mocks.findOneAndUpdate.mock.lastCall?.[1].$set.dvdScreenFormat).toBeNull();
+    mocks.findOneAndUpdate.mockClear();
+    await expect(updateFormats(7, ["dvd"], ["dvd"], { value: "both", expected: "fullscreen" })).rejects.toMatchObject({ status: 409 });
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("preserves screen metadata for legacy format-only clients, but clears it when DVD is removed", async () => {
+    mocks.findOne.mockResolvedValue({ ...stored, formats: ["dvd"], dvdScreenFormat: "fullscreen" });
+    await updateFormats(7, ["dvd", "digital"], ["dvd"]);
+    expect(mocks.findOneAndUpdate.mock.lastCall?.[1].$set.dvdScreenFormat).toBe("fullscreen");
+    await updateFormats(7, ["digital"], ["dvd"]);
+    expect(mocks.findOneAndUpdate.mock.lastCall?.[1].$set.dvdScreenFormat).toBeNull();
+  });
+
   it("fills only missing metadata using an atomic missing-array guard", async () => {
     mocks.findOne.mockResolvedValue({ ...stored, genres: ["Comedy"] });
     mocks.findOneAndUpdate.mockResolvedValue({ ...stored, genres: ["Comedy"], castNames: metadata.castNames });
@@ -125,7 +159,7 @@ describe("MongoDB catalog", () => {
     expect((await updateFormats(7, ["dvd"], null)).formats).toEqual(["dvd"]);
     expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
       { ...key, _revision: "v1" },
-      { $set: { formats: ["dvd"], _revision: expect.any(String) } },
+      { $set: { formats: ["dvd"], dvdScreenFormat: null, _revision: expect.any(String) } },
       { returnDocument: "after" },
     );
     mocks.findOne.mockResolvedValueOnce({ ...stored, formats: ["vhs"] });

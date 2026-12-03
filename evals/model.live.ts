@@ -124,7 +124,7 @@ describe("live model evaluation with synthetic data", () => {
     expect(refreshed.confirmationId).toBeTruthy();
     const confirmed = await handleChat({ action: "confirm", formats: ["dvd"], sessionId: result.sessionId, confirmationId: refreshed.confirmationId! });
     expect(confirmed.saved).toBe(true);
-    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(unsaved, ["dvd"]);
+    expect(saveMovie).toHaveBeenCalledExactlyOnceWith(unsaved, ["dvd"], undefined);
   });
 
   it("reads a synthetic text-only cover", async () => {

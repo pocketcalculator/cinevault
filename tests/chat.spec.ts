@@ -38,7 +38,7 @@ test("chat is primary, supports disambiguation, and only the confirmation button
       expect(body).toEqual({ action: "select", sessionId: base.sessionId, tmdbId: 1 });
       await route.fulfill({ json: { ...base, text: "Review before adding.", movie: generated, confirmationId: "review-token" } });
     } else if (body.action === "confirm") {
-      expect(body).toEqual({ action: "confirm", sessionId: base.sessionId, confirmationId: "review-token", formats: ["dvd", "bluray"] });
+      expect(body).toEqual({ action: "confirm", sessionId: base.sessionId, confirmationId: "review-token", formats: ["dvd", "bluray"], dvdScreenFormat: null });
       catalog = [{ ...generated, formats: ["dvd", "bluray"], id: "tmdb-1", libraryId: "default", savedAt: film.fetchedAt }];
       await route.fulfill({ json: { ...base, text: "The Archive (1999) is in your catalog.", matches: [], movie: catalog[0], saved: true } });
     } else {
@@ -66,6 +66,7 @@ test("chat is primary, supports disambiguation, and only the confirmation button
   const confirm = page.getByRole("button", { name: "Confirm add The Archive (1999)", exact: true });
   await expect(confirm).toBeDisabled();
   await details.getByLabel("DVD", { exact: true }).check();
+  await expect(details.getByLabel("Presentation", { exact: true })).toHaveValue("");
   await details.getByLabel("Blu-ray", { exact: true }).check();
   await confirm.click();
   await expect(confirm).toBeDisabled();
@@ -126,7 +127,7 @@ test("a cover enters the chat candidate flow only on explicit upload and never s
     return route.fulfill({ json: { title: "The Archive" } });
   });
   await page.route("**/api/chat", (route) => {
-    expect(route.request().postDataJSON()).toEqual({ action: "cover", title: "The Archive", format: null });
+    expect(route.request().postDataJSON()).toEqual({ action: "cover", title: "The Archive", format: null, dvdScreenFormat: null });
     return route.fulfill({ json: { ...base, text: 'The cover suggests "The Archive". Choose the correct film.' } });
   });
   await page.goto("/");
@@ -174,6 +175,84 @@ test("removing an attachment preserves the draft and sends no photo", async ({ p
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("log").getByText("Which release year?")).toBeVisible();
   expect(uploads).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("DVD presentation suggestions can be corrected before saving, edited later and cleared with DVD removal", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  let catalog: CatalogMovie[] = [];
+  let formatUpdates = 0;
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: catalog } }));
+  await page.route("**/api/movies/identify", (route) => route.fulfill({
+    json: { title: "The Archive", format: "dvd", dvdScreenFormat: "widescreen" },
+  }));
+  await page.route("**/api/chat", (route) => {
+    const body = route.request().postDataJSON();
+    const suggested = { ...base, suggestedFormat: "dvd", suggestedDvdScreenFormat: "widescreen" };
+    if (body.action === "cover") {
+      expect(body).toEqual({ action: "cover", title: "The Archive", format: "dvd", dvdScreenFormat: "widescreen" });
+      return route.fulfill({ json: suggested });
+    }
+    if (body.action === "select") {
+      return route.fulfill({ json: { ...suggested, movie: film, confirmationId: "review-token" } });
+    }
+    expect(body.action).toBe("confirm");
+    expect(body.formats).toEqual(["dvd", "digital"]);
+    expect(body.dvdScreenFormat).toBe("both");
+    catalog = [{ ...film, formats: ["dvd", "digital"], dvdScreenFormat: "both", id: "tmdb-1", libraryId: "default", savedAt: film.fetchedAt }];
+    return route.fulfill({ json: { ...base, movie: catalog[0], saved: true } });
+  });
+  await page.route("**/api/catalog/formats", (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.expectedDvdScreenFormat).toBe(catalog[0].dvdScreenFormat ?? null);
+    formatUpdates++;
+    catalog = [{ ...catalog[0], formats: body.formats, dvdScreenFormat: body.dvdScreenFormat }];
+    return route.fulfill({ json: { movie: catalog[0] } });
+  });
+  await page.goto("/");
+  await page.locator("#chat-cover").setInputFiles({
+    name: "dvd-back.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+  });
+  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "The Archive (1999)", exact: true }).click();
+  const review = page.getByRole("region", { name: "Chat film details" });
+  await expect(review.getByText("AI suggests DVD presentation: Widescreen;", { exact: false })).toBeVisible();
+  const screen = review.getByLabel("Presentation", { exact: true });
+  await expect(screen).toHaveValue("widescreen");
+  await screen.selectOption("both");
+  await review.getByLabel("Digital", { exact: true }).check();
+  expect(catalog).toEqual([]);
+  await review.getByRole("button", { name: "Confirm add The Archive (1999)", exact: true }).click();
+  await expect(review.getByRole("combobox")).toBeDisabled();
+  await page.reload();
+  await page.getByRole("button", { name: /My catalog/ }).click();
+  await expect(page.locator("summary")).toContainText("DVD \u00b7 Both, Digital");
+  await expect(page.locator("summary")).not.toContainText("DVD screen:");
+  await page.locator("summary").click();
+  const saved = page.getByRole("region", { name: "Saved DVD catalog" });
+  const savedScreen = saved.getByLabel("Presentation", { exact: true });
+  await expect(savedScreen).toHaveValue("both");
+  await savedScreen.selectOption("fullscreen");
+  await saved.getByRole("button", { name: "Update formats" }).click();
+  await expect(page.locator("summary")).toContainText("DVD \u00b7 Fullscreen");
+  await expect(savedScreen).toHaveValue("fullscreen");
+  await expect(saved.getByRole("button", { name: "Update formats" })).toBeDisabled();
+  await savedScreen.selectOption("");
+  await saved.getByRole("button", { name: "Update formats" }).click();
+  await expect(page.locator("summary")).toContainText("DVD, Digital");
+  await expect(savedScreen).toHaveValue("");
+  await savedScreen.selectOption("widescreen");
+  await saved.getByRole("button", { name: "Update formats" }).click();
+  await expect(page.locator("summary")).toContainText("DVD \u00b7 Widescreen");
+  await saved.getByLabel("DVD", { exact: true }).uncheck();
+  await expect(savedScreen).toHaveCount(0);
+  await saved.getByRole("button", { name: "Update formats" }).click();
+  await expect(page.locator("summary")).not.toContainText("DVD");
+  expect(catalog[0].dvdScreenFormat).toBeNull();
+  expect(catalog[0].formats).toEqual(["digital"]);
+  expect(formatUpdates).toBe(4);
+  expect(catalog[0].plot).toBe(film.plot);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
@@ -295,7 +374,7 @@ for (const kind of ["question", "cover"] as const) test(`a single ${kind} result
     const body = route.request().postDataJSON();
     actions.push(body.action);
     if (kind === "question") expect(body).toEqual({ action: "message", message: "Who directed The Archive?" });
-    else expect(body).toEqual({ action: "cover", title: "The Archive", format: null });
+    else expect(body).toEqual({ action: "cover", title: "The Archive", format: null, dvdScreenFormat: null });
     return route.fulfill({ json: {
       ...base, text: kind === "cover" ? 'AI suggests "The Archive"; verify the title and year.' : "Review the film.",
       matches: [matches[0]], movie: film, confirmationId: "review-token",

@@ -1,7 +1,9 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { AWARDS, type CatalogMovie, type Movie } from "../src/lib/types";
 import type { Format } from "../src/lib/formats";
+import { catalogCsv } from "../src/lib/catalog-csv";
 
 const film: Movie = {
   tmdbId: 1, title: "The Archive", originalTitle: "The Archive", year: 1999,
@@ -87,6 +89,8 @@ test("confirms a remake, displays every field, saves and removes a catalog entry
   await expect(page.getByRole("heading", { name: "The Archive", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Saved DVD catalog" }).getByRole("img", { name: "The Archive poster" })).toBeVisible();
   await expect(page.getByText("Saved formats: DVD")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Update awards", exact: true })).toHaveCount(0);
+  await expect(page.getByText("needs expanded awards coverage", { exact: false })).toHaveCount(0);
   page.on("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Remove from catalog" }).click();
   await expect(page.getByText("No DVDs saved yet.", { exact: false })).toBeVisible();
@@ -151,6 +155,66 @@ test("mobile layout stays within the viewport and handles an empty search", asyn
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("downloads the complete catalog as CSV even when filters show only one movie", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const catalog: CatalogMovie[] = [
+    { ...film, formats: ["dvd"], dvdScreenFormat: "widescreen", id: "tmdb-1", libraryId: "default", savedAt: film.fetchedAt },
+    { ...film, tmdbId: 2, title: "A Different Film", originalTitle: "A Different Film", id: "tmdb-2", libraryId: "default", savedAt: film.fetchedAt },
+  ];
+  const csv = catalogCsv(catalog);
+  let exports = 0;
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: catalog } }));
+  await page.route("**/api/catalog/export*", (route) => {
+    exports++;
+    expect(route.request().method()).toBe("GET");
+    expect(new URL(route.request().url()).search).toBe("");
+    return route.fulfill({
+      contentType: "text/csv; charset=utf-8",
+      headers: { "Content-Disposition": 'attachment; filename="cinevault-catalog.csv"' },
+      body: csv,
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /My catalog/ }).click();
+  const filters = page.getByRole("form", { name: "Catalog filters" });
+  await filters.getByLabel("Title contains", { exact: true }).fill("The Archive");
+  await filters.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page.locator("summary")).toHaveCount(1);
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV", exact: true }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe("cinevault-catalog.csv");
+  expect(await readFile((await download.path())!, "utf8")).toBe(csv);
+  expect(exports).toBe(1);
+  await expect(page.locator("summary")).toHaveCount(1);
+  await expect(filters.getByLabel("Title contains", { exact: true })).toHaveValue("The Archive");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("a failed CSV export preserves the catalog and permits retrying an empty-catalog download", async ({ page }) => {
+  let attempts = 0;
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.route("**/api/catalog/export", (route) => {
+    attempts++;
+    return attempts === 1
+      ? route.fulfill({ status: 503, json: { error: "Catalog storage is unavailable." } })
+      : route.fulfill({ contentType: "text/csv; charset=utf-8", body: catalogCsv([]) });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /My catalog/ }).click();
+  const button = page.getByRole("button", { name: "Export CSV", exact: true });
+  await button.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Catalog storage is unavailable." })).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect(page.getByText("No DVDs saved yet.", { exact: false })).toBeVisible();
+  const downloading = page.waitForEvent("download");
+  await button.click();
+  const download = await downloading;
+  expect(await readFile((await download.path())!, "utf8")).toBe(catalogCsv([]));
+  expect(attempts).toBe(2);
+  await expect(page.getByRole("alert").filter({ hasText: "Catalog storage is unavailable." })).toHaveCount(0);
+});
+
 test("identifies a cover, normalizes the photo, and reuses film confirmation and saving", async ({ page }) => {
   let catalog: CatalogMovie[] = [];
   let identifications = 0;
@@ -213,14 +277,14 @@ test("legacy entries can explicitly add and edit multiple formats without changi
     const body = route.request().postDataJSON();
     updates++;
     if (updates === 1) {
-      expect(body).toEqual({ tmdbId: 1, formats: ["dvd", "digital"], expectedFormats: null });
+      expect(body).toEqual({ tmdbId: 1, formats: ["dvd", "digital"], expectedFormats: null, dvdScreenFormat: null, expectedDvdScreenFormat: null });
       return route.fulfill({ status: 409, json: { error: "Formats changed. Refresh the catalog." } });
     }
     if (updates === 2) {
-      expect(body).toEqual({ tmdbId: 1, formats: ["dvd", "digital"], expectedFormats: null });
+      expect(body).toEqual({ tmdbId: 1, formats: ["dvd", "digital"], expectedFormats: null, dvdScreenFormat: null, expectedDvdScreenFormat: null });
       saved = { ...saved, formats: ["dvd", "digital"] };
     } else {
-      expect(body).toEqual({ tmdbId: 1, formats: ["digital", "vhs"], expectedFormats: ["dvd", "digital"] });
+      expect(body).toEqual({ tmdbId: 1, formats: ["digital", "vhs"], expectedFormats: ["dvd", "digital"], dvdScreenFormat: null, expectedDvdScreenFormat: null });
       saved = { ...saved, formats: ["digital", "vhs"] };
     }
     return route.fulfill({ json: { movie: saved } });
@@ -417,11 +481,15 @@ test("real upload and catalog routes accept the browser origin but reject foreig
   expect(foreign.status()).toBe(403);
 });
 
-test("awards refresh is explicit, preserves the snapshot, distinguishes Berlin outcomes and supports filters on mobile", async ({ page }) => {
+test("saved awards distinguish Berlin outcomes and support filters without refresh controls on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  let saved: CatalogMovie = {
+  const saved: CatalogMovie = {
     ...film, title: "If I Had Legs I'd Kick You", awards: [],
     id: "tmdb-1", libraryId: "default", savedAt: film.fetchedAt,
+    awardRecognition: { version: 1, complete: true, checkedAt: "2026-03-01", records: [
+      { body: "berlin", category: "Golden Bear", legacyAwardId: "Q154590", outcome: "nominated", year: 2025, recipient: "If I Had Legs I'd Kick You", sourceUrl: "https://en.wikipedia.org/w/index.php?oldid=123" },
+      { body: "berlin", category: "Silver Bear for Best Leading Performance", outcome: "won", year: 2025, recipient: "Rose Byrne", sourceUrl: "https://en.wikipedia.org/w/index.php?oldid=123" },
+    ] },
   };
   let updates = 0;
   await page.route("**/api/catalog", (route) => {
@@ -429,31 +497,13 @@ test("awards refresh is explicit, preserves the snapshot, distinguishes Berlin o
     return route.fulfill({ json: { movies: [saved] } });
   });
   await page.route("**/api/catalog/awards", (route) => {
-    expect(route.request().postDataJSON()).toEqual({ tmdbId: 1 });
     updates++;
-    if (updates === 1) return route.fulfill({ status: 502, json: { error: "Saved awards were not changed." } });
-    saved = {
-      ...saved, awardRecognition: { version: 1, complete: true, checkedAt: "2026-03-01", records: [
-        { body: "berlin", category: "Golden Bear", legacyAwardId: "Q154590", outcome: "nominated", year: 2025, recipient: saved.title, sourceUrl: "https://en.wikipedia.org/w/index.php?oldid=123" },
-        { body: "berlin", category: "Silver Bear for Best Leading Performance", outcome: "won", year: 2025, recipient: "Rose Byrne", sourceUrl: "https://en.wikipedia.org/w/index.php?oldid=123" },
-      ] },
-    };
-    return route.fulfill({ json: { movie: saved } });
+    return route.abort();
   });
   await page.goto("/");
   await page.getByRole("button", { name: /My catalog/ }).click();
-  await expect(page.getByText("1 saved film needs expanded awards coverage.", { exact: false })).toBeVisible();
   await page.locator("summary").click();
-  const refresh = page.getByRole("button", { name: "Update awards", exact: true });
-  expect(updates).toBe(0);
-  page.once("dialog", (dialog) => dialog.dismiss());
-  await refresh.click();
-  expect(updates).toBe(0);
-  page.on("dialog", (dialog) => dialog.accept());
-  await refresh.click();
-  await expect(page.getByRole("alert").filter({ hasText: "Saved awards were not changed." })).toBeVisible();
-  await expect(refresh).toBeEnabled();
-  await refresh.click();
+  await expect(page.getByRole("button", { name: "Update awards", exact: true })).toHaveCount(0);
   await expect(page.getByText("Nominated (2025)", { exact: true })).toBeVisible();
   await expect(page.getByText("Won (2025)", { exact: true })).toBeVisible();
   await expect(page.getByText("Rose Byrne", { exact: true })).toHaveCount(0);
@@ -473,7 +523,7 @@ test("awards refresh is explicit, preserves the snapshot, distinguishes Berlin o
   await expect(page.locator("summary")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(saved).toMatchObject({ plot: film.plot, savedAt: film.fetchedAt, fetchedAt: film.fetchedAt });
-  expect(updates).toBe(2);
+  expect(updates).toBe(0);
 });
 
 test("prose awards show only recorded prizes and never turn omissions into negative matches", async ({ page }) => {

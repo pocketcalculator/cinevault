@@ -7,22 +7,30 @@ import { prepareCover } from "@/lib/cover-image";
 import type { ChatReply } from "@/lib/chat-types";
 import FilmDetails from "./film-details";
 import { incompleteSearchWarning } from "@/lib/catalog-filters";
-import { FORMAT_LABELS, type Format } from "@/lib/formats";
+import { DVD_SCREEN_FORMAT_LABELS, FORMAT_LABELS, type DvdScreenFormat, type Format } from "@/lib/formats";
 import FormatSelector from "./format-selector";
+import DvdScreenFormatSelector from "./dvd-screen-format-selector";
 
 type Message = { role: "user"; text: string } | { role: "assistant"; text: string; reply: ChatReply };
 
 function ReviewFormats({ reply, disabled, onConfirm }: {
   reply: ChatReply;
   disabled: boolean;
-  onConfirm: (formats: Format[]) => void;
+  onConfirm: (formats: Format[], dvdScreenFormat: DvdScreenFormat | null) => void;
 }) {
   const [formats, setFormats] = useState<Format[]>(reply.suggestedFormat ? [reply.suggestedFormat] : []);
+  const [dvdScreenFormat, setDvdScreenFormat] = useState<DvdScreenFormat | null>(reply.suggestedDvdScreenFormat ?? null);
   return (
     <>
       {reply.suggestedFormat && <p className="small muted">AI suggests {FORMAT_LABELS[reply.suggestedFormat]}; verify or change the format.</p>}
       <FormatSelector value={formats} onChange={setFormats} disabled={disabled} />
-      <button className="save-button" disabled={disabled || !formats.length} onClick={() => onConfirm(formats)}>
+      {formats.includes("dvd") && (
+        <>
+          {reply.suggestedDvdScreenFormat && <p className="small muted">AI suggests DVD presentation: {DVD_SCREEN_FORMAT_LABELS[reply.suggestedDvdScreenFormat]}; verify or change it.</p>}
+          <DvdScreenFormatSelector value={dvdScreenFormat} onChange={setDvdScreenFormat} disabled={disabled} />
+        </>
+      )}
+      <button className="save-button" disabled={disabled || !formats.length} onClick={() => onConfirm(formats, formats.includes("dvd") ? dvdScreenFormat : null)}>
         Confirm add {reply.movie!.title} ({reply.movie!.year ?? "year unknown"})
       </button>
     </>
@@ -136,14 +144,14 @@ export default function ChatPanel({ onSaved }: {
     setActiveReply(null);
     try {
       const image = cover.image;
-      const identified = await api<{ title: string; format: Format | null }>("/api/movies/identify", {
+      const identified = await api<{ title: string; format: Format | null; dvdScreenFormat: DvdScreenFormat | null }>("/api/movies/identify", {
         method: "POST", headers: { "Content-Type": image.type }, body: image,
       });
       if (!message) setDraft(identified.title);
       const reply = await api<ChatReply>("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "cover", sessionId, title: identified.title, format: identified.format ?? null }),
+        body: JSON.stringify({ action: "cover", sessionId, title: identified.title, format: identified.format ?? null, dvdScreenFormat: identified.dvdScreenFormat ?? null }),
       });
       setSessionId(reply.sessionId);
       setActiveReply(reply);
@@ -209,8 +217,8 @@ export default function ChatPanel({ onSaved }: {
                 {message.reply.saved ? (
                   <p className="notice success">In your catalog{message.reply.movie.formats?.length ? `: ${message.reply.movie.formats.map((format) => FORMAT_LABELS[format]).join(", ")}` : "; format not recorded"}. Update formats in My catalog.</p>
                 ) : message.reply.confirmationId && (
-                  <ReviewFormats reply={message.reply} disabled={working || activeReply !== message.reply} onConfirm={(formats) =>
-                    void send({ action: "confirm", confirmationId: message.reply.confirmationId, formats }, `Confirm add ${message.reply.movie!.title} (${message.reply.movie!.year ?? "year unknown"}).`)
+                  <ReviewFormats reply={message.reply} disabled={working || activeReply !== message.reply} onConfirm={(formats, dvdScreenFormat) =>
+                    void send({ action: "confirm", confirmationId: message.reply.confirmationId, formats, dvdScreenFormat }, `Confirm add ${message.reply.movie!.title} (${message.reply.movie!.year ?? "year unknown"}).`)
                   } />
                 )}
               </section>
@@ -259,7 +267,7 @@ export default function ChatPanel({ onSaved }: {
         {cover && (
           <p id="chat-cover-help" className="small muted">
             Photos up to 20 MB and 50 megapixels are prepared locally as JPEG; HEIC/HEIF requires browser support. The photo is sent to Azure only when you send, not saved in your catalog; Azure retention policies apply.
-            AI can misidentify covers, so check the title and year. Text is shown in chat but not used to identify the photo. Direct title actions remove the attachment.
+            AI can misread the title, medium, or DVD presentation; review its suggestions before saving. Text is shown in chat but not used to identify the photo. Direct title actions remove the attachment.
           </p>
         )}
         <div className="direct-title-actions">

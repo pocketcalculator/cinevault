@@ -23,6 +23,10 @@ describe("format update route", () => {
       '{"tmdbId":1,"formats":["betamax"],"expectedFormats":null}',
       '{"tmdbId":1,"formats":["dvd","dvd"],"expectedFormats":null}',
       '{"tmdbId":1,"formats":["dvd"],"expectedFormats":null,"title":"forged"}',
+      '{"tmdbId":1,"formats":["dvd"],"expectedFormats":null,"dvdScreenFormat":"16:9","expectedDvdScreenFormat":null}',
+      '{"tmdbId":1,"formats":["dvd"],"expectedFormats":null,"dvdScreenFormat":"both"}',
+      '{"tmdbId":1,"formats":["dvd"],"expectedFormats":null,"expectedDvdScreenFormat":"both"}',
+      '{"tmdbId":1,"formats":["digital"],"expectedFormats":null,"dvdScreenFormat":"both","expectedDvdScreenFormat":null}',
     ]) expect((await POST(request(body))).status).toBe(400);
     expect(updateFormats).not.toHaveBeenCalled();
   });
@@ -32,6 +36,13 @@ describe("format update route", () => {
     const response = await POST(request('{"tmdbId":1,"formats":["dvd","digital"],"expectedFormats":null}'));
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(updateFormats).toHaveBeenCalledExactlyOnceWith(1, ["dvd", "digital"], null);
+    expect(updateFormats).toHaveBeenCalledExactlyOnceWith(1, ["dvd", "digital"], null, undefined);
+  });
+
+  it("updates DVD screen metadata together with formats using its expected prior value", async () => {
+    vi.mocked(updateFormats).mockResolvedValueOnce({ tmdbId: 1 } as Awaited<ReturnType<typeof updateFormats>>);
+    const response = await POST(request('{"tmdbId":1,"formats":["dvd"],"expectedFormats":["dvd"],"dvdScreenFormat":"both","expectedDvdScreenFormat":"widescreen"}'));
+    expect(response.status).toBe(200);
+    expect(updateFormats).toHaveBeenCalledExactlyOnceWith(1, ["dvd"], ["dvd"], { value: "both", expected: "widescreen" });
   });
 });

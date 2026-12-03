@@ -92,5 +92,5 @@ export function filterCatalog(catalog: CatalogMovie[], filters: CatalogFilters) 
 }
 
 export function incompleteSearchWarning(count: number) {
-  return `${count} additional film${count === 1 ? "" : "s"} could not be fully evaluated because required metadata is missing or unverified. Results may be incomplete. In My catalog, clear filters and expand older entries to select Update searchable metadata or Update awards; unavailable source data may remain unknown.`;
+  return `${count} additional film${count === 1 ? "" : "s"} could not be fully evaluated because required metadata is missing or unverified. Results may be incomplete. In My catalog, clear filters and expand older entries to select Update searchable metadata for missing genres or cast. Unavailable source data and unverified saved awards may remain unknown.`;
 }

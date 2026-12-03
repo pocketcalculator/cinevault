@@ -4,6 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import { AWARD_BODIES, type Movie } from "@/lib/types";
 import { posterUrl } from "@/lib/film";
+import { DVD_SCREEN_FORMAT_LABELS } from "@/lib/formats";
 
 export default function FilmDetails({ movie }: { movie: Movie }) {
   const [failedPoster, setFailedPoster] = useState<string | null>(null);
@@ -33,6 +34,7 @@ export default function FilmDetails({ movie }: { movie: Movie }) {
         <div><dt>Country of origin / production</dt><dd>{movie.countries.join(", ") || "Not available"}</dd></div>
         <div><dt>Director</dt><dd>{movie.directors.join(", ") || "Not available"}</dd></div>
         <div><dt>Genres</dt><dd>{movie.genres?.join(", ") || (movie.genres ? "Not available" : "Not yet loaded")}</dd></div>
+        {movie.formats?.includes("dvd") && <div><dt>Presentation</dt><dd>{movie.dvdScreenFormat ? DVD_SCREEN_FORMAT_LABELS[movie.dvdScreenFormat] : "Not recorded"}</dd></div>}
       </dl>
       <section className="detail-section">
         <h3>The story, in one sentence</h3>

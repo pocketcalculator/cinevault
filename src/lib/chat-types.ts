@@ -1,6 +1,6 @@
 import type { Movie, MovieMatch } from "./types";
 import type { CatalogSearchInfo } from "./catalog-filters";
-import type { Format } from "./formats";
+import type { DvdScreenFormat, Format } from "./formats";
 
 export type ChatReply = {
   sessionId: string;
@@ -10,5 +10,6 @@ export type ChatReply = {
   confirmationId: string | null;
   saved: boolean;
   suggestedFormat?: Format | null;
+  suggestedDvdScreenFormat?: DvdScreenFormat | null;
   catalogSearch?: CatalogSearchInfo;
 };

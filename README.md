@@ -1,6 +1,6 @@
 # CineVault
 
-CineVault is a single-user, chat-first film catalog for DVD, Blu-ray, VHS, and digital collections. Search by title, ask about your catalog, or attach a photo of a case. Review the matching film and its details before adding it.
+CineVault is a single-user, chat-first film catalog for DVD, Blu-ray, VHS, and digital collections. Search by title, ask about your catalog, or photograph a case with your phone. Review the matching film and its details before adding it, record DVD presentation, and export your collection as CSV.
 
 The app runs locally using Next.js, React, and TypeScript. Docker Compose is the preferred way to run it, though a native Node.js and MongoDB installation also works. It uses TMDB for film metadata, Wikidata and Wikipedia for awards, MongoDB for saved films, and optionally Azure OpenAI through Microsoft Foundry for chat, cover identification, plots, and prose awards.
 
@@ -87,7 +87,7 @@ Without Azure OpenAI, use the direct title actions described below; the catalog 
 
 1. In **Chat**, enter a title, ask a film question, or use the camera button to photograph a cover (the rear camera is requested on supported phones). The paperclip lets you choose an existing photo. Preview, retake, or remove the photo, then select **Send**.
 2. If there are multiple matches, select the correct film and original release year. A single match opens automatically.
-3. Review the film details and select at least one format: **DVD**, **Blu-ray**, **VHS**, or **Digital**. You can select more than one.
+3. Review the film details and select at least one format: **DVD**, **Blu-ray**, **VHS**, or **Digital**. You can select more than one. For DVD, optionally record **Widescreen**, **Fullscreen**, or **Both** under **Presentation**, or leave it **Not recorded**.
 4. Select **Confirm add**. AI suggestions and typed confirmations never save a film automatically.
 
 For a direct search without conversational AI, enter only the title and select **Find as film title** or **Check my catalog**. These buttons do not interpret questions. If Azure blocks a legitimate title or question, edit the input to the title alone and use a direct action. Details may still attempt AI plot or award extraction, with fallbacks if unavailable.
@@ -96,11 +96,27 @@ For a cover, choose one JPEG, PNG, WebP, HEIC, or HEIF photo up to 20 MB and 50 
 
 ### Manage your catalog
 
-**My catalog** shows saved films. Expand an entry to review details, update its formats, or remove it with confirmation. There is one entry per film, with multiple formats rather than separate editions or copies. Re-adding an existing film does not overwrite it; update its formats in My catalog.
+**My catalog** shows saved films, with DVD presentation alongside the medium in each row (for example, **DVD &middot; Widescreen**). Expand an entry to review details, update its formats and **Presentation** using **Update formats**, or remove it with confirmation. Re-adding an existing film does not overwrite it; edit its saved details in My catalog.
+
+#### DVD presentation
+
+Select **Widescreen**, **Fullscreen**, **Both**, or **Not recorded** in the **Presentation** dropdown when DVD is selected. Cover AI suggests a presentation only when explicitly labeled; it does not infer one from the movie or numeric aspect ratio alone. Review or correct the suggestion before saving.
+
+**Both** can represent a disc offering both versions or owning both editions; the app still has one entry per film, not separate editions or copies. Existing entries require no migration and remain **Not recorded** until edited. Removing DVD from an entry clears its presentation. Presentation tracking currently applies only to DVD: when a film has both DVD and Blu-ray, the recorded presentation describes the DVD, not the Blu-ray.
+
+#### Filtering and saved metadata
 
 Chat and My catalog can filter by title, genre, year, actor, director, award organization/festival, and award status. Selected filters are combined. Missing or older metadata can make a result **unknown**, rather than a definite non-match. Award coverage is not exhaustive; “no win recorded” does not prove a film lost.
 
-Saved films are snapshots and do not refresh automatically. To update an older entry, clear the filters, expand the film, and select **Update searchable metadata** or **Update awards**, then confirm. The first fills missing genres and full cast without changing other details. The second refreshes award information and may incur Azure AI charges for prose-only sources; incomplete retrievals do not overwrite saved awards.
+Saved films are snapshots and do not refresh automatically. To fill missing genres and full cast on an older entry, clear the filters, expand the film, and select **Update searchable metadata**, then confirm. Other saved details, including awards, are preserved. Awards are retrieved during the initial film lookup; the catalog does not offer an awards-refresh control.
+
+#### Export your catalog as CSV
+
+Select **Export CSV** beside **Refresh catalog** in **My catalog** to download `cinevault-catalog.csv`. The export reads the full saved collection, regardless of active filters, with one row per film. It includes formats, DVD presentation, film metadata, plots, awards, source links, and timestamps. Exporting does not modify the catalog, refresh metadata, or call AI services.
+
+The UTF-8 CSV can be opened in Excel, LibreOffice Calc, or other spreadsheet applications. Lists use semicolons; structured actor and award records are preserved in JSON columns. Missing values are blank, and an empty catalog produces a header-only file. Text that could be interpreted as a spreadsheet formula is prefixed with an apostrophe.
+
+**CSV export is not a restorable MongoDB backup.** The app does not import CSV files; back up the MongoDB data separately if you need to restore the application database.
 
 ### Chat behavior
 
@@ -118,7 +134,7 @@ Chats and pending confirmations are held in server memory, not MongoDB. Reloadin
 | Poster | A TMDB poster path is saved when available; the browser loads the image from TMDB. It may not match your physical cover |
 | Plot | An optional AI-generated one-sentence summary of the TMDB overview, or a labeled deterministic excerpt if AI is unavailable or validation fails |
 | Awards and nominations | Wikidata top-prize checks and linked Wikipedia awards sources, with source links; eligible prose may be extracted with AI |
-| Formats and timestamps | Your selected formats and the times the film was fetched and saved |
+| Formats, DVD presentation, and timestamps | Your selected formats, optional DVD widescreen/fullscreen/both value, and the times the film was fetched and saved |
 
 Saved entries include the metadata above, source links, and available award provenance; they do not contain the uploaded cover photo or poster image. Older entries may lack poster paths, formats, or searchable metadata. Reviewing an older film in chat may display a newly fetched poster without changing its saved snapshot.
 

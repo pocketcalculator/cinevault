@@ -15,10 +15,10 @@ function request(body: BodyInit = png, headers: Record<string, string> = {}) {
   } as RequestInit);
 }
 
-function azureResult(result: unknown = { status: "identified", title: " The Archive ", format: "dvd" }) {
+function azureResult(result: Record<string, unknown> = { status: "identified", title: " The Archive ", format: "dvd" }) {
   return Response.json({
     status: "completed",
-    output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }],
+    output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ dvdScreenFormat: null, ...result }) }] }],
   });
 }
 
@@ -40,7 +40,7 @@ describe("cover identification", () => {
     const response = await POST(request());
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ title: "The Archive", format: "dvd" });
+    expect(await response.json()).toEqual({ title: "The Archive", format: "dvd", dvdScreenFormat: null });
     expect(fetch).toHaveBeenCalledTimes(1);
     const [url, options] = vi.mocked(fetch).mock.calls[0];
     expect(String(url)).toBe(`${endpoint}responses`);
@@ -146,7 +146,23 @@ describe("cover identification", () => {
 
   it("allows an unknown format without guessing", async () => {
     vi.mocked(fetch).mockResolvedValue(azureResult({ status: "identified", title: "The Archive", format: null }));
-    expect(await (await POST(request())).json()).toEqual({ title: "The Archive", format: null });
+    expect(await (await POST(request())).json()).toEqual({ title: "The Archive", format: null, dvdScreenFormat: null });
+  });
+
+  it.each(["widescreen", "fullscreen", "both", null])("returns the explicitly recognized DVD screen format %s", async (dvdScreenFormat) => {
+    vi.mocked(fetch).mockResolvedValue(azureResult({ status: "identified", title: "The Archive", format: "dvd", dvdScreenFormat }));
+    expect(await (await POST(request())).json()).toEqual({ title: "The Archive", format: "dvd", dvdScreenFormat });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("does not attach DVD screen metadata to a known non-DVD medium", async () => {
+    vi.mocked(fetch).mockResolvedValue(azureResult({ status: "identified", title: "The Archive", format: "bluray", dvdScreenFormat: "widescreen" }));
+    expect(await (await POST(request())).json()).toEqual({ title: "The Archive", format: "bluray", dvdScreenFormat: null });
+  });
+
+  it.each(["16:9", undefined])("rejects an invalid or omitted screen-format response: %s", async (dvdScreenFormat) => {
+    vi.mocked(fetch).mockResolvedValue(azureResult({ status: "identified", title: "The Archive", format: "dvd", dvdScreenFormat }));
+    expect((await POST(request())).status).toBe(502);
   });
 
   it.each([

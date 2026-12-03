@@ -11,7 +11,7 @@ import type { ChatReply } from "./chat-types";
 import type { Movie, MovieMatch } from "./types";
 import { AWARDS, AWARD_BODIES } from "./types";
 import { catalogFiltersSchema, filterCatalog, type CatalogSearchInfo } from "./catalog-filters";
-import { formatSchema, formatsSchema, type Format } from "./formats";
+import { dvdScreenFormatSchema, formatSchema, formatsSchema, type DvdScreenFormat, type Format } from "./formats";
 
 const idSchema = z.number().int().positive().max(2147483647);
 const sessionIdSchema = z.string().uuid();
@@ -19,9 +19,10 @@ export const chatRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("message"), sessionId: sessionIdSchema.optional(), message: z.string().trim().min(1).max(1000) }).strict(),
   z.object({ action: z.literal("lookup"), sessionId: sessionIdSchema.optional(), title: titleSchema }).strict(),
   z.object({ action: z.literal("ownership"), sessionId: sessionIdSchema.optional(), title: titleSchema }).strict(),
-  z.object({ action: z.literal("cover"), sessionId: sessionIdSchema.optional(), title: titleSchema, format: formatSchema.nullable().optional() }).strict(),
+  z.object({ action: z.literal("cover"), sessionId: sessionIdSchema.optional(), title: titleSchema, format: formatSchema.nullable().optional(), dvdScreenFormat: dvdScreenFormatSchema.nullable().optional() }).strict(),
   z.object({ action: z.literal("select"), sessionId: sessionIdSchema, tmdbId: idSchema }).strict(),
-  z.object({ action: z.literal("confirm"), sessionId: sessionIdSchema, confirmationId: sessionIdSchema, formats: formatsSchema }).strict(),
+  z.object({ action: z.literal("confirm"), sessionId: sessionIdSchema, confirmationId: sessionIdSchema, formats: formatsSchema, dvdScreenFormat: dvdScreenFormatSchema.nullable().optional() }).strict()
+    .refine((value) => !value.dvdScreenFormat || value.formats.includes("dvd"), "DVD screen format requires DVD."),
   z.object({ action: z.literal("reset"), sessionId: sessionIdSchema.optional() }).strict(),
 ]);
 type ChatRequest = z.infer<typeof chatRequestSchema>;
@@ -36,6 +37,7 @@ type Session = {
   pending: { id: string; movie: Movie } | null;
   catalogSearch?: CatalogSearchInfo;
   suggestedFormat?: Format | null;
+  suggestedDvdScreenFormat?: DvdScreenFormat | null;
 };
 
 const sessions = new Map<string, Session>();
@@ -115,7 +117,7 @@ const instructions = [
   "Use awardBody for any category from an organization/festival, and awardId only for a specific top prize. Null for both means any tracked recognition. Major wins means won; nominations means nominated; either means recognized. Do not equate festival screenings with nominations. Other organizations are unsupported.",
   "No win recorded is not proof of a loss; unverified awards are not negatives. Always disclose unknownCount and truncation in catalog results.",
   "Actor searches use the full saved cast when available and top-five matches for older records; do not assume missing data means no match.",
-  "If results are incomplete, direct the user to clear My catalog filters, expand older entries, and click Update searchable metadata or Update awards as appropriate. You cannot run updates.",
+  "If results are incomplete because genres or cast are missing, direct the user to clear My catalog filters, expand older entries, and click Update searchable metadata. Saved awards cannot be refreshed from the interface; missing or unverified award data may remain unknown. You cannot run updates.",
   "Fresh film details may include aiPlotSummary: a validated-format AI summary of the TMDB overview. Prefer it to plot when present, acknowledge it is AI-generated, and never invent a synopsis.",
   "Semantic/mood-based retrieval is not available. Do not silently drop unsupported filters; clarify supported criteria.",
   "If needed information is missing, clarify. If a tool fails, explain the failure rather than making up results.",
@@ -169,6 +171,7 @@ function reply(session: Session, text: string, movie: Movie | null = null, saved
     confirmationId: session.pending?.id ?? null, saved,
     ...(session.catalogSearch ? { catalogSearch: session.catalogSearch } : {}),
     ...(session.suggestedFormat ? { suggestedFormat: session.suggestedFormat } : {}),
+    ...(session.suggestedDvdScreenFormat ? { suggestedDvdScreenFormat: session.suggestedDvdScreenFormat } : {}),
   };
 }
 
@@ -224,6 +227,7 @@ async function executeTool(session: Session, name: string, rawArguments: string)
     session.matches = result.movies.slice(0, 20).map(summary);
     session.pending = null;
     session.suggestedFormat = undefined;
+    session.suggestedDvdScreenFormat = undefined;
     session.catalogSearch = { total: result.total, unknownCount: result.unknownCount };
     return {
       movies: session.matches, ...session.catalogSearch, filters: parsed.data, source: "saved catalog",
@@ -251,6 +255,7 @@ async function executeTool(session: Session, name: string, rawArguments: string)
       : searchMoviesByPeople(people, parsed.data.yearFrom, parsed.data.yearTo))).slice(0, 20);
     session.pending = null;
     session.suggestedFormat = undefined;
+    session.suggestedDvdScreenFormat = undefined;
     return { movies: session.matches, source: "TMDB", note: "Select the correct film and year. Nothing has been saved." };
   }
   if (name === "check_ownership") {
@@ -259,6 +264,7 @@ async function executeTool(session: Session, name: string, rawArguments: string)
     const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     session.catalogSearch = undefined;
     session.suggestedFormat = undefined;
+    session.suggestedDvdScreenFormat = undefined;
     const title = normalize(parsed.data.title);
     if (!title) throw new AppError("Supply a movie title containing letters or numbers.", 400);
     const matches = (await listCatalog()).filter((movie) =>
@@ -365,15 +371,25 @@ export async function handleChat(input: ChatRequest): Promise<ChatReply> {
       if (existing && !input.formats.every((format) => existing.formats?.includes(format))) {
         throw new AppError("This film was added to your catalog while you were reviewing it. Update its formats in My catalog.", 409);
       }
-      const movie = existing ?? await saveMovie(pending.movie, input.formats);
+      if (existing && input.dvdScreenFormat !== undefined &&
+        (existing.dvdScreenFormat ?? null) !== input.dvdScreenFormat) {
+        throw new AppError("This film is already in your catalog with different DVD screen details. Update its formats in My catalog.", 409);
+      }
+      const movie = existing ?? await saveMovie(pending.movie, input.formats, input.dvdScreenFormat);
       session.turns = [];
       session.matches = [];
       session.suggestedFormat = undefined;
+      session.suggestedDvdScreenFormat = undefined;
       return reply(session, `${movie.title} (${movie.year ?? "year unknown"}) is in your catalog.`, movie, true);
     }
     session.pending = null;
-    if (input.action === "cover") session.suggestedFormat = input.format ?? null;
-    else if (input.action !== "select" && input.action !== "message") session.suggestedFormat = undefined;
+    if (input.action === "cover") {
+      session.suggestedFormat = input.format ?? null;
+      session.suggestedDvdScreenFormat = !input.format || input.format === "dvd" ? input.dvdScreenFormat ?? null : null;
+    } else if (input.action !== "select" && input.action !== "message") {
+      session.suggestedFormat = undefined;
+      session.suggestedDvdScreenFormat = undefined;
+    }
     if (input.action === "select") {
       const reviewed = await reviewMovie(session, input.tmdbId);
       const { movie, saved } = reviewed;

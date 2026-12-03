@@ -6,7 +6,7 @@ import { getSearchMetadata } from "./movies";
 import { needsSearchMetadata } from "./catalog-filters";
 import { getAwards, preserveAwardWins } from "./awards";
 import type { CatalogMovie, Movie } from "./types";
-import type { Format } from "./formats";
+import type { DvdScreenFormat, Format } from "./formats";
 
 type StoredMovie = CatalogMovie & { _revision: string };
 const libraryId = "default";
@@ -68,10 +68,12 @@ export async function findCatalogMovie(tmdbId: number): Promise<CatalogMovie | n
   return movie ? publicMovie(movie) : null;
 }
 
-export async function saveMovie(movie: Movie, formats: Format[]): Promise<CatalogMovie> {
+export async function saveMovie(movie: Movie, formats: Format[], dvdScreenFormat?: DvdScreenFormat | null): Promise<CatalogMovie> {
+  if (dvdScreenFormat && !formats.includes("dvd")) throw new AppError("DVD screen format requires DVD.", 400);
   const document: StoredMovie = {
     ...movie,
     formats,
+    dvdScreenFormat: dvdScreenFormat ?? null,
     ...movieKey(movie.tmdbId),
     savedAt: new Date().toISOString(),
     _revision: randomUUID(),
@@ -84,23 +86,34 @@ export async function saveMovie(movie: Movie, formats: Format[]): Promise<Catalo
   } catch (error) {
     if (error instanceof MongoServerError && error.code === 11000) {
       const existing = await findCatalogMovie(movie.tmdbId);
-      if (existing && formats.every((format) => existing.formats?.includes(format))) return existing;
+      if (existing && formats.every((format) => existing.formats?.includes(format)) &&
+        (dvdScreenFormat === undefined || (existing.dvdScreenFormat ?? null) === dvdScreenFormat)) return existing;
       if (existing) throw new AppError("This film is already in your catalog. Update its formats in My catalog.", 409);
     }
     throw error;
   }
 }
 
-export async function updateFormats(tmdbId: number, formats: Format[], expectedFormats: Format[] | null): Promise<CatalogMovie> {
+export async function updateFormats(
+  tmdbId: number, formats: Format[], expectedFormats: Format[] | null,
+  screenUpdate?: { value: DvdScreenFormat | null; expected: DvdScreenFormat | null },
+): Promise<CatalogMovie> {
+  if (screenUpdate?.value && !formats.includes("dvd")) throw new AppError("DVD screen format requires DVD.", 400);
   const collection = await catalogCollection();
   const existing = await collection.findOne(movieKey(tmdbId));
   if (!existing) throw new AppError("This film is no longer in your catalog.", 404);
   if (JSON.stringify(existing.formats ?? null) !== JSON.stringify(expectedFormats)) {
     throw new AppError("The film's formats changed. Refresh the catalog and try again.", 409);
   }
+  if (screenUpdate && (existing.dvdScreenFormat ?? null) !== screenUpdate.expected) {
+    throw new AppError("The DVD screen format changed. Refresh the catalog and try again.", 409);
+  }
+  const dvdScreenFormat = formats.includes("dvd")
+    ? screenUpdate ? screenUpdate.value : existing.dvdScreenFormat ?? null
+    : null;
   const updated = await collection.findOneAndUpdate(
     { ...movieKey(tmdbId), _revision: existing._revision },
-    { $set: { formats, _revision: randomUUID() } },
+    { $set: { formats, dvdScreenFormat, _revision: randomUUID() } },
     { returnDocument: "after" },
   );
   if (!updated) return updateConflict(collection, tmdbId, "This film changed while its formats were updated. Refresh the catalog and try again.");
