@@ -46,6 +46,7 @@ export default function CineVault() {
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<"chat" | "catalog">("chat");
   const [catalogFilters, setCatalogFilters] = useState<CatalogFilters>({});
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -173,11 +174,7 @@ export default function CineVault() {
         <span className="local-tag">Your personal film archive</span>
       </header>
       <main>
-        <section className="hero">
-          <p className="eyebrow">Every disc has a story</p>
-          <h1>A home for<br />your film collection.</h1>
-          <p className="hero-copy">Ask about your collection, find the right film, or identify a cover. You always confirm before adding a film.</p>
-        </section>
+        <h1 className="sr-only">CineVault</h1>
         <nav className="tabs" aria-label="Library views">
           <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>Chat</button>
           <button className={view === "catalog" ? "active" : ""} onClick={() => { setView("catalog"); void refreshCatalog(); }}>
@@ -195,15 +192,25 @@ export default function CineVault() {
         {view === "catalog" ? (
           <section className="panel catalog-panel" aria-label="Saved DVD catalog">
             <div className="section-heading">
-              <div><p className="eyebrow">The collection</p><h2>Films worth keeping.</h2></div>
+              <div><p className="eyebrow">The collection</p></div>
               <div className="catalog-actions">
-                <button className="secondary" onClick={refreshCatalog} disabled={catalogLoading || busy}>Refresh catalog</button>
-                <button className="secondary" onClick={() => void exportCatalog()} disabled={catalogLoading || busy || exporting}>
-                  {exporting ? "Exporting..." : "Export CSV"}
+                <button className="secondary" type="button" aria-label="Refresh catalog" title="Refresh catalog" onClick={refreshCatalog} disabled={catalogLoading || busy}>
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M20 11a8 8 0 0 0-14-5L3 9" />
+                    <path d="M3 4v5h5" />
+                    <path d="M4 13a8 8 0 0 0 14 5l3-3" />
+                    <path d="M21 20v-5h-5" />
+                  </svg>
+                </button>
+                <button className="secondary" type="button" aria-label={exporting ? "Exporting..." : "Export CSV"} title={exporting ? "Exporting..." : "Export CSV"} onClick={() => void exportCatalog()} disabled={catalogLoading || busy || exporting}>
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 3v12" />
+                    <path d="m7 10 5 5 5-5" />
+                    <path d="M5 17v3h14v-3" />
+                  </svg>
                 </button>
               </div>
             </div>
-            <p className="small muted">Export CSV downloads all saved films, regardless of the filters below.</p>
             {catalogError ? (
               <p className="notice error" role="alert">{catalogError}</p>
             ) : catalogLoading ? (
@@ -212,8 +219,16 @@ export default function CineVault() {
               <div className="empty-state"><span className="disc" aria-hidden="true" /><p>No DVDs saved yet. Find a film to add your first one.</p></div>
             ) : (
               <>
-              <CatalogFilterForm key={JSON.stringify(catalogFilters)} filters={catalogFilters} disabled={busy} onApply={setCatalogFilters} />
-              <p className="small muted">{filteredCatalog.total} of {catalog.length} saved films match.</p>
+              <button className="filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="catalog-filter-content" onClick={() => setFiltersOpen((open) => !open)}>
+                <span aria-hidden="true">{filtersOpen ? "\u2212" : "+"}</span> Filter your saved films
+              </button>
+              <div id="catalog-filter-content" hidden={!filtersOpen}>
+                <CatalogFilterForm key={JSON.stringify(catalogFilters)} filters={catalogFilters} disabled={busy} onApply={setCatalogFilters} />
+              </div>
+              <p className="catalog-count">
+                <span className="count" aria-hidden="true">{filteredCatalog.total} / {catalog.length}</span>
+                <span className="sr-only">{filteredCatalog.total} of {catalog.length} saved films match.</span>
+              </p>
               {missingMetadataCount > 0 && (
                 <p className="notice warning">
                   {missingMetadataCount} saved film{missingMetadataCount === 1 ? " has" : "s have"} missing searchable metadata.
@@ -263,7 +278,6 @@ export default function CineVault() {
         )}
       </main>
       <footer>
-        <span className="footer-brand">CineVault.</span>
         <div>
           <p className="eyebrow">Credits</p>
           <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer">

@@ -12,7 +12,7 @@ export async function azureResponse(
   const deployment = process.env.AZURE_OPENAI_DEPLOYMENT_NAME?.trim();
   if (!endpoint || !key || !deployment) {
     throw new AppError(
-      `${feature} needs AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY, and AZURE_OPENAI_DEPLOYMENT_NAME in .env.local. You can still search by title.`,
+      `${feature} needs AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY, and AZURE_OPENAI_DEPLOYMENT_NAME in .env.local.`,
       503,
     );
   }
@@ -42,13 +42,13 @@ export async function azureResponse(
     });
   } catch (error) {
     unstable_rethrow(error);
-    throw new AppError(`Azure ${feature.toLowerCase()} could not be reached. Try again or use Find as film title in chat.`, 502);
+    throw new AppError(`Azure ${feature.toLowerCase()} could not be reached. Try again.`, 502);
   }
   if ([401, 403, 404].includes(response.status)) {
     throw new AppError(`Azure rejected the ${feature.toLowerCase()} configuration. Check the endpoint, key, and deployment name.`, 503);
   }
   if (response.status === 429) {
-    throw new AppError(`Azure ${feature.toLowerCase()} is busy or its quota was reached. Try later or use Find as film title in chat.`, 429);
+    throw new AppError(`Azure ${feature.toLowerCase()} is busy or its quota was reached. Try later.`, 429);
   }
   if (!response.ok) {
     if (response.status === 400) {
@@ -56,19 +56,19 @@ export async function azureResponse(
       const codes = [body?.error?.code, body?.error?.innererror?.code];
       if (codes.some((code) => ["content_filter", "ContentFiltered", "ResponsibleAIPolicyViolation"].includes(code))) {
         const fallback = feature === "Chat"
-          ? "Enter only the film title and select Find as film title or Check my catalog."
-          : "Enter the film title and select Find as film title in chat.";
+          ? "Try rephrasing your message."
+          : "Remove the attachment and try typing the film title in chat.";
         throw new AppError(
           `Azure's content filters blocked this ${feature.toLowerCase()} request. Film titles can trigger false positives. ${fallback}`,
           422,
         );
       }
     }
-    throw new AppError(`Azure ${feature.toLowerCase()} failed (HTTP ${response.status}). Try again or use Find as film title in chat.`, 502);
+    throw new AppError(`Azure ${feature.toLowerCase()} failed (HTTP ${response.status}). Try again.`, 502);
   }
   try {
     return await response.json();
   } catch {
-    throw new AppError(`Azure returned an invalid ${feature.toLowerCase()} response. Try again or use Find as film title in chat.`, 502);
+    throw new AppError(`Azure returned an invalid ${feature.toLowerCase()} response. Try again.`, 502);
   }
 }

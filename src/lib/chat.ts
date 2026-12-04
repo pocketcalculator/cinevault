@@ -102,7 +102,7 @@ const instructions = [
   "Use check_ownership on this turn for every ownership question. Do not rely on history for current ownership.",
   "No title matches means only no matching saved title; mention aliases and remakes if uncertain. Never imply a catalog outage means not owned.",
   "For an add or lookup, search_movies first. Do not invent IDs, titles, years, metadata, or ownership.",
-  "When a user describes a film without naming it, identify the most likely title from clues such as director, year, plot, or setting, then search TMDB by that title rather than the full description. If the title is unknown but the user names cast members, search_movies can search by those names and inclusive year bounds. Correct obvious spelling variations in names. If a search returns no candidates, try another plausible title or clue-based search before reporting no match. Do not present an unverified guess as fact.",
+  "When a user describes a film without naming it, identify the most likely title from clues such as director, year, plot, or setting, then search TMDB by that title rather than the full description. If the title is unknown but the user names cast members, search_movies can search by those names and inclusive year bounds. Correct obvious spelling variations in names. If a search returns no plausible candidates, try another plausible title or clue-based search before reporting no match. Consider extra or missing words in a remembered title, and do not present an unverified guess as fact.",
   "A title by itself or a question about a film's details is a lookup. Search for the film and show its details when unambiguous.",
   "For multiple candidates, ask the user to choose the correct film and release year using the candidate buttons.",
   "Only get_movie_details when the film/year is unambiguous or selected. For an already saved film, say it is in the catalog.",
@@ -218,7 +218,7 @@ async function executeTool(session: Session, name: string, rawArguments: string)
   try {
     args = JSON.parse(rawArguments);
   } catch {
-    throw new AppError("The assistant returned invalid tool arguments. Try again or use Find as film title.", 502);
+    throw new AppError("The assistant returned invalid tool arguments. Try again.", 502);
   }
   if (name === "search_catalog") {
     const parsed = catalogFiltersSchema.safeParse(args);
@@ -297,15 +297,15 @@ async function converse(session: Session, message: string): Promise<ChatReply> {
     const parsed = outputSchema.safeParse(await azureResponse({
       instructions, input: [...history, ...turn], tools, parallel_tool_calls: false, max_output_tokens: 700,
     }, "Chat", signal));
-    if (!parsed.success) throw new AppError("Azure returned an incomplete or invalid chat response. Try again or use Find as film title.", 502);
+    if (!parsed.success) throw new AppError("Azure returned an incomplete or invalid chat response. Try again.", 502);
     const contents = parsed.data.output.flatMap((item) => item.type === "message" ? item.content : []);
     if (contents.some((item) => item.type === "refusal")) {
-      throw new AppError("Azure declined this chat request. Enter the title and use Find as film title.", 422);
+      throw new AppError("Azure declined this chat request. Try rephrasing your message.", 422);
     }
     const functionCalls = parsed.data.output.filter((item) => item.type === "function_call");
     if (!functionCalls.length) {
       if (!contents.some((item) => item.type === "output_text" && item.text.trim())) {
-        throw new AppError("The assistant did not return a reply. Try again or use Find as film title.", 502);
+        throw new AppError("The assistant did not return a reply. Try again.", 502);
       }
       if (lastTool === "search_movies" && session.matches.length === 1) {
         reviewed = await reviewMovie(session, session.matches[0].tmdbId);

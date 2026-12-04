@@ -103,6 +103,66 @@ describe("movie metadata", () => {
     expect(movies.map(({ year }) => year)).toEqual([1950, 2000]);
   });
 
+  it.each(["The Moon In Scorpio", "The Moon Is In Scorpio"])(
+    "finds a close title for %s without discarding other results", async (title) => {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(Response.json({
+          total_pages: 1, results: [{ id: 2, title: "Another Film", original_title: "Another Film", release_date: "2000-01-01" }],
+        }))
+        .mockResolvedValueOnce(Response.json({
+          total_pages: 1, results: [
+            { id: 1, title: "Moon In Scorpio", original_title: "Moon In Scorpio", release_date: "1987-01-01" },
+            { id: 3, title: "Moon In Scorpio", original_title: "Moon In Scorpio", release_date: "2020-01-01" },
+            { id: 4, title: "Moon", original_title: "Moon", release_date: "2009-01-01" },
+          ],
+        }));
+      vi.stubGlobal("fetch", fetchMock);
+      const movies = await searchMovies(title);
+      expect(fetchMock.mock.calls.map(([url]) => url.searchParams.get("query"))).toEqual([title, "Moon In Scorpio"]);
+      expect(movies.map(({ tmdbId }) => tmdbId)).toEqual([1, 3, 2]);
+    },
+  );
+
+  it("does not retry a search that already includes a close title", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+      total_pages: 1, results: [{ id: 1, title: "Moon In Scorpio", original_title: "Moon In Scorpio", release_date: "1987-01-01" }],
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(searchMovies("The Moon Is In Scorpio")).resolves.toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds a close original title after an empty search without returning unrelated results", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ total_pages: 0, results: [] }))
+      .mockResolvedValueOnce(Response.json({
+        total_pages: 1, results: [
+          { id: 1, title: "Lunar Film", original_title: "Moon In Scorpio", release_date: "1987-01-01" },
+          { id: 2, title: "Moon", original_title: "Moon", release_date: "2009-01-01" },
+        ],
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(searchMovies("The Moon Is In Scorpio")).resolves.toMatchObject([{ tmdbId: 1 }]);
+  });
+
+  it("preserves initial results if an optional relaxed search fails", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        total_pages: 1, results: [{ id: 2, title: "Another Film", original_title: "Another Film", release_date: null }],
+      }))
+      .mockResolvedValueOnce(new Response("", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(searchMovies("The Moon In Scorpio")).resolves.toMatchObject([{ tmdbId: 2 }]);
+  });
+
+  it("propagates a failed relaxed search when no initial results exist", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ total_pages: 0, results: [] }))
+      .mockResolvedValueOnce(new Response("", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(searchMovies("The Moon In Scorpio")).rejects.toThrow();
+  });
+
   it("discovers movies by cast members and inclusive release-year bounds", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ results: [{ id: 10, name: "Elliott Gould" }] }))

@@ -1,4 +1,5 @@
 import "server-only";
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { AppError } from "./errors";
 import { concisePlot, posterUrl, releaseYear, titleSchema } from "./film";
@@ -64,7 +65,27 @@ export async function searchMovies(title: string): Promise<MovieMatch[]> {
   const parsed = titleSchema.safeParse(title);
   if (!parsed.success) throw new AppError(parsed.error.issues[0].message, 400);
   const data = await tmdb("search/movie", movieResultsSchema, { query: parsed.data, include_adult: "false" });
-  return data.results.map((movie) => ({
+  const normalizeTitle = (value: string) => value.normalize("NFKC").toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/^the\s+/u, "").replace(/\bis\b/gu, " ").replace(/\s+/g, " ").trim();
+  const normalized = normalizeTitle(parsed.data);
+  const original = parsed.data.replace(/\s+/g, " ");
+  const relaxed = original.replace(/^the\s+/iu, "").replace(/\bis\b/giu, " ").replace(/\s+/g, " ").trim();
+  let results = data.results;
+  if (relaxed !== original && normalized.split(" ").length >= 2 &&
+    !results.some((movie) => [movie.title, movie.original_title].some((value) => normalizeTitle(value) === normalized))) {
+    try {
+      const retry = await tmdb("search/movie", movieResultsSchema, { query: relaxed, include_adult: "false" });
+      const seen = new Set(results.map((movie) => movie.id));
+      const similar = retry.results.filter((movie) =>
+        !seen.has(movie.id) && [movie.title, movie.original_title].some((value) => normalizeTitle(value) === normalized),
+      );
+      results = [...similar, ...results];
+    } catch (error) {
+      unstable_rethrow(error);
+      if (!results.length) throw error;
+    }
+  }
+  return results.map((movie) => ({
     tmdbId: movie.id,
     title: movie.title,
     originalTitle: movie.original_title,

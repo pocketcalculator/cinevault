@@ -95,7 +95,7 @@ describe("cover identification", () => {
       vi.stubEnv(name, "");
       const response = await POST(request());
       expect(response.status).toBe(503);
-      expect((await response.json()).error).toContain("You can still search by title");
+      expect((await response.json()).error).toContain(name);
       expect(fetch).not.toHaveBeenCalled();
     },
   );
@@ -184,14 +184,14 @@ describe("cover identification", () => {
     expect((await response.json()).error).toContain("declined");
   });
 
-  it("offers a typed title lookup when Azure filters a cover without retrying", async () => {
+  it("suggests removing the attachment when Azure filters a cover without retrying", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({
       error: { code: "content_filter", message: "private-provider-details" },
     }, { status: 400 }));
     const response = await POST(request());
     expect(response.status).toBe(422);
     const body = await response.json();
-    expect(body.error).toContain("Find as film title");
+    expect(body.error).toContain("Remove the attachment");
     expect(body.error).not.toContain("private-provider-details");
     expect(fetch).toHaveBeenCalledTimes(1);
   });

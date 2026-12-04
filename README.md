@@ -79,18 +79,18 @@ npm run build
 npm start
 ```
 
-Without Azure OpenAI, use the direct title actions described below; the catalog and title lookup still work. Without TMDB, the saved catalog can still be viewed, but new film lookup cannot run. A database error is reported rather than silently using temporary local storage.
+Without Azure OpenAI, chat and cover identification are unavailable; you can still view and filter the saved catalog. Without TMDB, the saved catalog can still be viewed, but new film lookup cannot run. A database error is reported rather than silently using temporary local storage.
 
 ## Use CineVault
 
 ### Find and add a film
 
-1. In **Chat**, enter a title, ask a film question, or use the camera button to photograph a cover (the rear camera is requested on supported phones). The paperclip lets you choose an existing photo. Preview, retake, or remove the photo, then select **Send**.
+1. In **Chat**, enter a title, ask a film question, or use the camera button to photograph a cover (the rear camera is requested on supported touch devices). The camera button is hidden on devices with a mouse-style primary pointer. The + button lets you choose an existing photo. Preview, replace, or remove the photo, then select **Send**.
 2. If there are multiple matches, select the correct film and original release year. A single match opens automatically.
 3. Review the film details and select at least one format: **DVD**, **Blu-ray**, **VHS**, or **Digital**. You can select more than one. For DVD, optionally record **Widescreen**, **Fullscreen**, or **Both** under **Presentation**, or leave it **Not recorded**.
 4. Select **Confirm add**. AI suggestions and typed confirmations never save a film automatically.
 
-For a direct search without conversational AI, enter only the title and select **Find as film title** or **Check my catalog**. These buttons do not interpret questions. If Azure blocks a legitimate title or question, edit the input to the title alone and use a direct action. Details may still attempt AI plot or award extraction, with fallbacks if unavailable.
+If Azure blocks a legitimate title or question, try rephrasing the message. For an existing film, you can also search the saved catalog using its filters. Details may attempt AI plot or award extraction, with fallbacks if unavailable.
 
 For a cover, choose one JPEG, PNG, WebP, HEIC, or HEIF photo up to 20 MB and 50 megapixels. HEIC/HEIF decoding depends on your browser; if unsupported, export as JPEG or select your phone's Most Compatible camera format and retake. Front and back covers can work if the title and format are legible. The browser applies image orientation, resizes to at most 1600 pixels on the longest side, and re-encodes as JPEG for the preview and upload (up to 5 MB). Preparation is local; nothing is uploaded until **Send**. Canceling a retake keeps the previous attachment and draft. Text sent alongside the image appears in chat but is not used to identify it. AI may suggest a format, but it can misread or guess the title or format, even for blank images: **review both before saving**. Multi-film compilations are not identified as collections; add their films individually.
 
@@ -153,8 +153,8 @@ Awards cover selected Academy, BAFTA, Cannes, Venice, and Berlin categories wher
 | --- | --- |
 | Film lookup is not configured | Set `TMDB_READ_ACCESS_TOKEN` to the read access token, then restart the app. |
 | Catalog or database check fails | Verify MongoDB is running and accessible from the app, and check the URI, credentials, database and collection names. Existing duplicate `libraryId`/`id` pairs prevent creation of the required unique index. |
-| Chat or cover identification is unavailable | Set all three Azure OpenAI variables, verify the base URL and deployment name, and restart. Use direct title lookup while troubleshooting. |
-| Azure content filter blocks a request | Enter only the film title and use **Find as film title** or **Check my catalog**. Cover identification can also be blocked; type the title instead. |
+| Chat or cover identification is unavailable | Set all three Azure OpenAI variables, verify the base URL and deployment name, and restart. You can still view and filter the saved catalog. |
+| Azure content filter blocks a request | Try rephrasing the message or search the saved catalog using its filters. If cover identification is blocked, remove the attachment and try typing the title in chat. |
 | Film or award data is missing | Refine the title; TMDB search displays only its first page of matches. Sources may lack data. Older saved snapshots can be explicitly updated as described above. |
 
 ## Development and checks

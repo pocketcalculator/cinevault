@@ -478,9 +478,7 @@ describe("chat orchestration and confirmation", () => {
     expect(response.status).toBe(422);
     const body = await response.json();
     expect(body.error).toContain("content filters blocked");
-    expect(body.error).toContain("Find as film title");
-    expect(body.error).toContain("Enter only the film title");
-    expect(body.error).toContain("Check my catalog");
+    expect(body.error).toContain("Try rephrasing your message");
     expect(body.error).not.toContain("private-provider-details");
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("private-provider-details");

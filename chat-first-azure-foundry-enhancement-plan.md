@@ -14,11 +14,11 @@ This document records the roadmap and the implemented scope below.
 
 ## First Release Scope
 
-The implementation on `feature/chat-first-foundry` covers chat ownership checks, TMDB lookup/disambiguation, details review, explicit confirmed adds, and single-film cover identification inside chat. The UI has Chat and My catalog views; direct title lookup remains available in chat.
+The implementation on `feature/chat-first-foundry` covers chat ownership checks, TMDB lookup/disambiguation, details review, explicit confirmed adds, and single-film cover identification inside chat. The UI has Chat and My catalog views.
 
 App-level guardrails ship with this release rather than waiting for Phase 6: tools are read-only and allowlisted, arguments and request sizes are validated, work/history are bounded, and saves require a session-bound server-held confirmation consumed by an explicit button action. Chat history and confirmations are ephemeral and do not change the Cosmos schema. Existing Azure deployment content filters remain in effect; no new Azure services or guardrail configuration are automatically provisioned.
 
-Explicit **Find as film title** and **Check my catalog** actions search TMDB or saved titles without conversational AI or content-based title filtering, so titles that trigger Azure's filters can still be looked up or checked. They require a title rather than a conversational question; candidate review and confirmation remain unchanged. Azure can still block chat or cover identification; plot and award extraction retain their fallbacks. The server rejects tool calls in a model response containing a refusal. These controls do not guarantee immunity to prompt injection; metadata and tool results remain untrusted.
+The first release included direct title and ownership actions without conversational AI; these controls have since been removed from the UI. Azure can still block chat or cover identification; plot and award extraction retain their fallbacks. The server rejects tool calls in a model response containing a refusal. These controls do not guarantee immunity to prompt injection; metadata and tool results remain untrusted.
 
 The server constructs chat replies from current validated tool results instead of showing free-form model responses; without a tool result it asks for a title or supported filters. This prevents a model-only ownership claim from being presented as fact, at the cost of less conversational explanation. The selected title and filters can still be misunderstood by the model.
 

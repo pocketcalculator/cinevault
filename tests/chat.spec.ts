@@ -16,6 +16,160 @@ const base: ChatReply = {
   sessionId: "test-session", text: "Which release year?", matches, movie: null, confirmationId: null, saved: false,
 };
 
+test.describe("touchscreen composer", () => {
+test.use({ hasTouch: true, isMobile: true });
+
+test("attachment controls and prompt remain inline across screen sizes", async ({ page }) => {
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.goto("/");
+  const attach = page.getByRole("button", { name: "Attach cover photo" });
+  const camera = page.getByRole("button", { name: "Take cover photo" });
+  const input = page.getByRole("textbox", { name: "Chat with CineVault" });
+  const send = page.getByRole("button", { name: "Send message" });
+  for (const width of [320, 375, 1024]) {
+    await page.setViewportSize({ width, height: 812 });
+    const boxes = await Promise.all([attach, camera, input, send].map((element) => element.boundingBox()));
+    expect(boxes.every(Boolean)).toBe(true);
+    const [attachBox, cameraBox, inputBox, sendBox] = boxes.map((box) => box!);
+    expect(cameraBox.x - (attachBox.x + attachBox.width)).toBe(4);
+    expect(inputBox.x).toBeGreaterThan(cameraBox.x);
+    expect(sendBox.x).toBeGreaterThan(inputBox.x);
+    for (const box of [cameraBox, inputBox, sendBox]) {
+      expect(Math.abs((box.y + box.height / 2) - (attachBox.y + attachBox.height / 2))).toBeLessThan(2);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  const fileChooser = page.waitForEvent("filechooser");
+  await attach.click();
+  expect(await (await fileChooser).element().getAttribute("id")).toBe("chat-cover");
+  const cameraChooser = page.waitForEvent("filechooser");
+  await camera.click();
+  expect(await (await cameraChooser).element().getAttribute("id")).toBe("chat-camera");
+});
+
+test("typing moves the mobile prompt above the controls and uses the full width", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.goto("/");
+  const attach = page.getByRole("button", { name: "Attach cover photo" });
+  const camera = page.getByRole("button", { name: "Take cover photo" });
+  const input = page.getByRole("textbox", { name: "Chat with CineVault" });
+  const send = page.getByRole("button", { name: "Send message" });
+  const inlineWidth = (await input.boundingBox())!.width;
+  await input.fill("I am looking for a film about a detective investigating a mystery.");
+  const [attachBox, cameraBox, inputBox, sendBox] = await Promise.all(
+    [attach, camera, input, send].map(async (element) => (await element.boundingBox())!),
+  );
+  expect(inputBox.width).toBeGreaterThan(inlineWidth);
+  expect(inputBox.x).toBe(attachBox.x);
+  expect(inputBox.x + inputBox.width).toBe(sendBox.x + sendBox.width);
+  expect(inputBox.y + inputBox.height).toBeLessThanOrEqual(attachBox.y);
+  expect(cameraBox.y).toBe(attachBox.y);
+  expect(sendBox.y).toBe(attachBox.y);
+  expect(await input.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await page.setViewportSize({ width: 1024, height: 812 });
+  await expect.poll(async () => {
+    const [text, icon] = await Promise.all([input.boundingBox(), attach.boundingBox()]);
+    return Math.abs((text!.y + text!.height) - (icon!.y + icon!.height));
+  }).toBeLessThan(2);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await input.fill("");
+  await expect.poll(async () => (await input.boundingBox())!.width).toBe(inlineWidth);
+});
+});
+
+test("desktop hides camera controls and allows replacing an attachment", async ({ page }) => {
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.goto("/");
+  await expect(page.locator('button[aria-label="Take cover photo"]')).toBeHidden();
+  const attach = page.getByRole("button", { name: "Attach cover photo" });
+  const chooser = page.waitForEvent("filechooser");
+  await attach.click();
+  await (await chooser).setFiles({
+    name: "cover.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+  });
+  await expect(page.getByAltText("Chat cover photo preview")).toBeVisible();
+  await expect(page.getByText("Retake photo", { exact: true })).toBeHidden();
+  const replace = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Replace photo" }).click();
+  expect(await (await replace).element().getAttribute("id")).toBe("chat-cover");
+});
+
+test("send button changes from a speech bubble to an arrow when ready", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.route("**/api/chat", (route) => route.fulfill({ json: { ...base, text: "Received.", matches: [] } }));
+  await page.goto("/");
+  const send = page.getByRole("button", { name: "Send message" });
+  const input = page.getByRole("textbox", { name: "Chat with CineVault" });
+  await expect(send).toBeDisabled();
+  const initialIcon = await send.locator("path").getAttribute("d");
+  const initialColors = await send.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { background: style.backgroundColor, color: style.color };
+  });
+  const bounds = await send.boundingBox();
+  expect(bounds?.width).toBe(44);
+  expect(bounds?.height).toBe(44);
+  await input.fill("   ");
+  await expect(send).toBeDisabled();
+  await input.fill("Hello");
+  await expect(send).toBeEnabled();
+  expect(await send.locator("path").getAttribute("d")).not.toBe(initialIcon);
+  const readyColors = await send.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { background: style.backgroundColor, color: style.color };
+  });
+  expect(initialColors.background).toBe("rgba(0, 0, 0, 0)");
+  expect(readyColors.background).toBe(initialColors.background);
+  expect(readyColors.color).not.toBe(initialColors.color);
+  await input.press("Enter");
+  await expect(page.getByRole("log").getByText("Received.")).toBeVisible();
+  await expect(send).toBeDisabled();
+  await expect(send.locator("path")).toHaveAttribute("d", initialIcon!);
+  await page.locator("#chat-cover").setInputFiles({
+    name: "cover.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+  });
+  await expect(send).toBeEnabled();
+  expect(await send.locator("path").getAttribute("d")).not.toBe(initialIcon);
+  await page.getByRole("button", { name: "Remove attachment" }).click();
+  await expect(send).toBeDisabled();
+  await expect(send.locator("path")).toHaveAttribute("d", initialIcon!);
+});
+
+test("chat composer grows and shrinks with text and viewport changes", async ({ page }) => {
+  const message = "I am looking for a film about a detective investigating a mystery. Can you help me find it?";
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+  await page.route("**/api/chat", (route) => {
+    expect(route.request().postDataJSON().message).toBe(message);
+    return route.fulfill({ json: { ...base, text: "Received.", matches: [] } });
+  });
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "Chat with CineVault" });
+  const initialHeight = (await input.boundingBox())!.height;
+  await input.fill(message);
+  const expandedHeight = (await input.boundingBox())!.height;
+  expect(expandedHeight).toBeGreaterThan(initialHeight);
+  expect(await input.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await page.setViewportSize({ width: 1024, height: 812 });
+  await expect.poll(async () => (await input.boundingBox())!.height).toBeLessThan(expandedHeight);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(async () => (await input.boundingBox())!.height).toBe(expandedHeight);
+  await input.fill("Short");
+  await expect.poll(async () => (await input.boundingBox())!.height).toBe(initialHeight);
+  await input.press("Shift+Enter");
+  await expect(input).toHaveValue("Short\n");
+  await expect.poll(async () => (await input.boundingBox())!.height).toBeGreaterThan(initialHeight);
+  await input.fill(message);
+  await input.press("Enter");
+  await expect(page.getByRole("log").getByText("Received.")).toBeVisible();
+  await expect(input).toHaveValue("");
+  await expect.poll(async () => (await input.boundingBox())!.height).toBe(initialHeight);
+});
+
 test("chat is primary, supports disambiguation, and only the confirmation button saves", async ({ page }) => {
   const actions: string[] = [];
   const generated = {
@@ -47,7 +201,7 @@ test("chat is primary, supports disambiguation, and only the confirmation button
   });
   await page.goto("/");
   await expect(page.getByRole("region", { name: "Movie chat" })).toBeVisible();
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Add The Archive");
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Add The Archive");
   await page.getByRole("button", { name: "Send message" }).click();
   const log = page.getByRole("log", { name: "Conversation" });
   await expect(log.getByText("Which release year?")).toBeVisible();
@@ -89,7 +243,7 @@ test("ownership replies display saved candidates, and an owned review has no con
     }
   });
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Do I own The Archive?");
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Do I own The Archive?");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("The Archive (1999) matches a saved title.")).toBeVisible();
   await page.getByRole("button", { name: "The Archive (1999)", exact: true }).click();
@@ -106,7 +260,7 @@ test("catalog chat results display deterministic totals, truncation and unknown 
     ...base, text: "Here are your films.", matches: [matches[0]], catalogSearch: { total: 25, unknownCount: 2 },
   } }));
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Show 90s sci-fi in my catalog with major wins");
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Show 90s sci-fi in my catalog with major wins");
   await page.getByRole("button", { name: "Send message" }).click();
   const log = page.getByRole("log");
   await expect(log.getByText("25 saved films match.", { exact: false })).toContainText("Showing the first 1");
@@ -139,7 +293,7 @@ test("a cover enters the chat candidate flow only on explicit upload and never s
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
   });
   await expect(page.getByAltText("Chat cover photo preview")).toBeVisible();
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("What is this film?");
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("What is this film?");
   await expect(page.getByText("Text is shown in chat but not used to identify the photo.", { exact: false })).toBeVisible();
   expect(identifications).toBe(0);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -163,7 +317,7 @@ test("removing an attachment preserves the draft and sends no photo", async ({ p
     return route.fulfill({ json: base });
   });
   await page.goto("/");
-  const input = page.getByRole("textbox", { name: "Message CineVault" });
+  const input = page.getByRole("textbox", { name: "Chat with CineVault" });
   await input.fill("Find The Archive");
   await page.locator("#chat-cover").setInputFiles({
     name: "cover.png", mimeType: "image/png",
@@ -256,7 +410,9 @@ test("DVD presentation suggestions can be corrected before saving, edited later 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("phone camera supports preview, canceled retakes and large originals without uploading before Send", async ({ page }) => {
+test.describe("phone camera", () => {
+test.use({ hasTouch: true, isMobile: true });
+test("supports preview, canceled retakes and large originals without uploading before Send", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 600 });
   let uploads = 0;
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
@@ -270,7 +426,7 @@ test("phone camera supports preview, canceled retakes and large originals withou
   await page.goto("/");
   await expect(page.locator("#chat-camera")).toHaveAttribute("capture", "environment");
   await expect(page.locator("#chat-cover")).not.toHaveAttribute("capture");
-  const draft = page.getByRole("textbox", { name: "Message CineVault" });
+  const draft = page.getByRole("textbox", { name: "Chat with CineVault" });
   await draft.fill("What is this film?");
   const photo = {
     name: "phone-cover.png", mimeType: "image/png",
@@ -307,6 +463,7 @@ test("phone camera supports preview, canceled retakes and large originals withou
   await expect(page.getByRole("log").getByText("Which release year?")).toBeVisible();
   expect(uploads).toBe(1);
 });
+});
 
 test("unsupported HEIC offers a local fallback and preserves the draft without uploading", async ({ page }) => {
   let uploads = 0;
@@ -320,7 +477,7 @@ test("unsupported HEIC offers a local fallback and preserves the draft without u
     return route.abort();
   });
   await page.goto("/");
-  const draft = page.getByRole("textbox", { name: "Message CineVault" });
+  const draft = page.getByRole("textbox", { name: "Chat with CineVault" });
   await draft.fill("Keep my film question");
   await page.locator("#chat-camera").setInputFiles({
     name: "phone.heic", mimeType: "image/heic", buffer: Buffer.from("unsupported-heic"),
@@ -382,7 +539,7 @@ for (const kind of ["question", "cover"] as const) test(`a single ${kind} result
   });
   await page.goto("/");
   if (kind === "question") {
-    await page.getByRole("textbox", { name: "Message CineVault" }).fill("Who directed The Archive?");
+    await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Who directed The Archive?");
     await page.getByRole("button", { name: "Send message" }).click();
   } else {
     await page.locator("#chat-cover").setInputFiles({
@@ -397,122 +554,74 @@ for (const kind of ["question", "cover"] as const) test(`a single ${kind} result
   expect(actions).toEqual([kind === "cover" ? "cover" : "message"]);
 });
 
-test("expired chat can be reset and direct lookup remains available", async ({ page }) => {
+test("expired chat can be reset and messaging remains available", async ({ page }) => {
   let requests = 0;
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
   await page.route("**/api/chat", (route) => {
     requests++;
     const body = route.request().postDataJSON();
     if (body.action === "reset") return route.fulfill({ json: { ...base, text: "New chat started.", matches: [] } });
-    if (body.action === "lookup") return route.fulfill({ json: { ...base, text: "TMDB found no matches.", matches: [] } });
+    if (body.action === "message" && body.message === "Manual title") return route.fulfill({ json: { ...base, text: "TMDB found no matches.", matches: [] } });
     return route.fulfill({ status: 410, json: { error: "This chat expired. Start a new chat." } });
   });
   await page.goto("/");
   expect(requests).toBe(0);
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Find The Archive");
+  const heading = page.locator(".chat-panel .section-heading");
+  const newChat = page.getByRole("button", { name: "New chat", exact: true });
+  await expect(newChat.locator("svg")).toBeVisible();
+  await expect(heading).not.toContainText("Chat with CineVault");
+  await expect(page.getByText("Chat with CineVault", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Talk film.")).toHaveCount(0);
+  await expect(page.getByText("Try: Do I own Interstellar?", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("Enter a title, ask about a film", { exact: false })).toHaveCount(0);
+  for (const width of [375, 1024]) {
+    await page.setViewportSize({ width, height: 812 });
+    const headingBox = await heading.boundingBox();
+    const buttonBox = await newChat.boundingBox();
+    const labelBox = await page.getByText("Chat with CineVault", { exact: true }).boundingBox();
+    expect(headingBox && buttonBox).toBeTruthy();
+    expect(Math.abs((headingBox!.x + headingBox!.width) - (buttonBox!.x + buttonBox!.width))).toBeLessThan(2);
+    expect(labelBox!.y - (buttonBox!.y + buttonBox!.height)).toBeLessThan(40);
+  }
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Find The Archive");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "This chat expired." })).toBeVisible();
-  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await newChat.click();
   await expect(page.getByRole("log").getByText("New chat started.")).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: "This chat expired." })).toHaveCount(0);
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Manual title");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Manual title");
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("TMDB found no matches.")).toBeVisible();
 });
 
-test("a content-filtered film title is preserved for direct lookup without resending chat or saving", async ({ page }) => {
+test("a content-filtered message is preserved for a chat retry", async ({ page }) => {
   const title = "If I Had Legs I'd Kick You";
-  const lookupFilm = { ...film, title, originalTitle: title, year: 2025, aiSummaryFallback: true };
-  let chats = 0;
-  let searches = 0;
+  const actions: string[] = [];
   await page.route("**/api/catalog", (route) => {
     expect(route.request().method()).toBe("GET");
     return route.fulfill({ json: { movies: [] } });
   });
   await page.route("**/api/chat", (route) => {
     const body = route.request().postDataJSON();
-    if (body.action === "message") {
-      chats++;
-      expect(body.message).toBe(title);
-      return route.fulfill({ status: 422, json: {
-        error: "Azure's content filters blocked this chat request. Enter only the film title and select Find as film title.",
-      } });
-    }
-    expect(body).toEqual({ action: "lookup", title });
-    searches++;
-    return route.fulfill({ json: { ...base, text: "Review before adding.", matches: [{ tmdbId: 1, title, originalTitle: title, year: 2025 }], movie: lookupFilm, confirmationId: "review-token" } });
-  });
-  await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill(title);
-  await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "content filters blocked" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Message CineVault" })).toHaveValue(title);
-  expect(searches).toBe(0);
-  await page.getByRole("button", { name: "Find as film title" }).click();
-  const details = page.getByRole("region", { name: "Chat film details" });
-  await expect(details.getByRole("heading", { name: title, exact: true })).toBeVisible();
-  await expect(details.getByText("A validated AI summary was not available;", { exact: false })).toBeVisible();
-  await expect(details.getByRole("button", { name: `Confirm add ${title} (2025)` })).toBeDisabled();
-  await details.getByLabel("VHS", { exact: true }).check();
-  await expect(details.getByRole("button", { name: `Confirm add ${title} (2025)` })).toBeEnabled();
-  expect(chats).toBe(1);
-  expect(searches).toBe(1);
-});
-
-test("direct title search works in chat without another conversational request or automatic save", async ({ page }) => {
-  const title = "If I Had Legs I'd Kick You";
-  const candidate = { tmdbId: 1, title, originalTitle: title, year: 2025 };
-  const movie = { ...film, ...candidate };
-  const actions: string[] = [];
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
-  await page.route("**/api/chat", (route) => {
-    const body = route.request().postDataJSON();
     actions.push(body.action);
-    if (body.action === "message") return route.fulfill({ status: 422, json: { error: "Azure's content filters blocked this chat request." } });
-    if (body.action === "lookup") {
-      expect(body.title).toBe(title);
-      return route.fulfill({ json: { ...base, text: "Review before adding.", matches: [candidate], movie, confirmationId: "review-token" } });
-    }
-    throw new Error(`Unexpected action ${body.action}`);
+    if (actions.length === 1) return route.fulfill({ status: 422, json: {
+      error: "Azure's content filters blocked this chat request. Try rephrasing your message.",
+    } });
+    expect(body.message).toBe("Find another film");
+    return route.fulfill({ json: { ...base, text: "No matches.", matches: [] } });
   });
   await page.goto("/");
-  const input = page.getByRole("textbox", { name: "Message CineVault" });
+  await expect(page.getByRole("button", { name: "Find as film title" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Check my catalog" })).toHaveCount(0);
+  const input = page.getByRole("textbox", { name: "Chat with CineVault" });
   await input.fill(title);
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "content filters blocked" })).toBeVisible();
   await expect(input).toHaveValue(title);
-  await page.getByRole("button", { name: "Find as film title" }).click();
-  await expect(page.getByRole("button", { name: `Confirm add ${title} (2025)` })).toBeVisible();
-  expect(actions).toEqual(["message", "lookup"]);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-});
-
-test("a blocked ownership question can be checked directly by entering only the title", async ({ page }) => {
-  const title = "If I Had Legs I'd Kick You";
-  const actions: string[] = [];
-  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
-  await page.route("**/api/chat", (route) => {
-    const body = route.request().postDataJSON();
-    actions.push(body.action);
-    if (body.action === "message") return route.fulfill({ status: 422, json: { error: "Azure's content filters blocked this chat request." } });
-    expect(body).toEqual({ action: "ownership", title });
-    return route.fulfill({ json: { ...base, text: `Found 1 saved title matching "${title}".`, matches: [
-      { tmdbId: 1, title, originalTitle: title, year: 2025 },
-    ] } });
-  });
-  await page.goto("/");
-  const input = page.getByRole("textbox", { name: "Message CineVault" });
-  const question = `Do I own ${title}?`;
-  await input.fill(question);
+  await input.fill("Find another film");
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "content filters blocked" })).toBeVisible();
-  await expect(input).toHaveValue(question);
-  await input.fill(title);
-  await page.getByRole("button", { name: "Check my catalog" }).click();
-  await expect(page.getByRole("log").getByText(`Found 1 saved title matching "${title}".`)).toBeVisible();
-  await expect(page.getByRole("log").getByRole("button", { name: `${title} (2025)` })).toBeVisible();
-  expect(actions).toEqual(["message", "ownership"]);
+  await expect(page.getByRole("log").getByText("No matches.")).toBeVisible();
+  expect(actions).toEqual(["message", "message"]);
 });
 
 test("cover lookup failure keeps the identified title for a text retry", async ({ page }) => {
@@ -532,7 +641,7 @@ test("cover lookup failure keeps the identified title for a text retry", async (
   });
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "TMDB could not be reached" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Message CineVault" })).toHaveValue("The Archive");
+  await expect(page.getByRole("textbox", { name: "Chat with CineVault" })).toHaveValue("The Archive");
   await expect(page.getByAltText("Chat cover photo preview")).toBeVisible();
   expect(identifications).toBe(1);
 });
@@ -543,10 +652,10 @@ test("a content-filtered cover still allows a typed title search", async ({ page
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
   await page.route("**/api/movies/identify", (route) => {
     coverRequests++;
-    return route.fulfill({ status: 422, json: { error: "Azure's content filters blocked this cover identification request. Enter the title and select Find as film title." } });
+    return route.fulfill({ status: 422, json: { error: "Azure's content filters blocked this cover identification request. Remove the attachment and try typing the film title in chat." } });
   });
   await page.route("**/api/chat", (route) => {
-    expect(route.request().postDataJSON()).toEqual({ action: "lookup", title });
+    expect(route.request().postDataJSON()).toEqual({ action: "message", message: title });
     return route.fulfill({ json: { ...base, text: "Choose a film.", matches: [
       { tmdbId: 1, title, originalTitle: title, year: 1989 },
     ] } });
@@ -558,8 +667,9 @@ test("a content-filtered cover still allows a typed title search", async ({ page
   });
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "content filters blocked" })).toBeVisible();
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill(title);
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill(title);
+  await page.getByRole("button", { name: "Remove attachment" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("log").getByRole("button", { name: `${title} (1989)` })).toBeVisible();
   await expect(page.getByAltText("Chat cover photo preview")).toHaveCount(0);
   expect(coverRequests).toBe(1);
@@ -572,7 +682,7 @@ test("chat renders model text safely and stays within the mobile viewport", asyn
     json: { ...base, text: '<img src=x onerror="window.injected=true">', matches: [] },
   }));
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Find a film");
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Find a film");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("log").getByText('<img src=x onerror="window.injected=true">')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

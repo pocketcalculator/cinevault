@@ -25,8 +25,8 @@ async function mockFilmChat(page: Page, movie: Movie, onSave: (formats: Format[]
   await page.route("**/api/chat", (route) => {
     const body = route.request().postDataJSON();
     const base = { sessionId: "test-session", matches: ambiguous ? candidates : [candidates[0]], movie: null, confirmationId: null, saved: false };
-    if (body.action === "lookup" || body.action === "cover") {
-      expect(body.title).toBe("The Archive");
+    if (body.action === "message" || body.action === "cover") {
+      expect(body.action === "message" ? body.message : body.title).toBe("The Archive");
       if (body.action === "cover") suggestedFormat = body.format;
       return route.fulfill({ json: ambiguous
         ? { ...base, suggestedFormat, text: body.action === "cover" ? 'AI suggests "The Archive"; verify the title and year.' : "Choose the correct film." }
@@ -62,8 +62,8 @@ test("confirms a remake, displays every field, saves and removes a catalog entry
     return catalog[0];
   }, true);
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("The Archive");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("The Archive");
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("button", { name: "The Archive (2020)" })).toBeVisible();
   expect(posterRequests).toBe(0);
   await page.getByRole("button", { name: "The Archive (1999)" }).click();
@@ -101,8 +101,8 @@ test("a missing or unavailable poster does not prevent film review", async ({ pa
   await page.route("https://image.tmdb.org/t/p/w185/missing.jpg", (route) => route.abort());
   await mockFilmChat(page, { ...film, posterPath: "/missing.jpg" }, () => { throw new Error("No save expected"); });
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("The Archive");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("The Archive");
+  await page.getByRole("button", { name: "Send message" }).click();
   const details = page.getByRole("region", { name: "Chat film details" });
   await expect(details.getByRole("img", { name: "The Archive poster" })).toHaveCount(0);
   await expect(details.locator(".film-monogram")).toHaveText("T");
@@ -118,8 +118,8 @@ test("an unavailable AI plot shows the deterministic fallback and still permits 
     return catalog[0];
   });
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("The Archive");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("The Archive");
+  await page.getByRole("button", { name: "Send message" }).click();
   const details = page.getByRole("region", { name: "Chat film details" });
   await expect(details.getByText(film.plot!, { exact: true })).toBeVisible();
   await expect(details.getByText("A validated AI summary was not available;", { exact: false })).toBeVisible();
@@ -137,8 +137,8 @@ test("displays configuration failures instead of fake data", async ({ page }) =>
     status: 503, json: { error: "Movie lookup needs a TMDB API Read Access Token." },
   }));
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Film");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Film");
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "TMDB API Read Access Token" })).toBeVisible();
 });
 
@@ -149,10 +149,37 @@ test("mobile layout stays within the viewport and handles an empty search", asyn
     sessionId: "test-session", text: "TMDB found no matches.", matches: [], movie: null, confirmationId: null, saved: false,
   } }));
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Unknown film");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Unknown film");
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("TMDB found no matches.", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("catalog action icons stay aligned and refresh the catalog", async ({ page }) => {
+  let requests = 0;
+  await page.route("**/api/catalog", (route) => {
+    requests++;
+    return route.fulfill({ json: { movies: [] } });
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await page.getByRole("button", { name: /My catalog/ }).click();
+  const refresh = page.getByRole("button", { name: "Refresh catalog" });
+  const download = page.getByRole("button", { name: "Export CSV" });
+  await expect(refresh).toBeEnabled();
+  for (const width of [375, 1024]) {
+    await page.setViewportSize({ width, height: 812 });
+    const heading = await page.getByText("The collection", { exact: true }).boundingBox();
+    const refreshBox = await refresh.boundingBox();
+    const downloadBox = await download.boundingBox();
+    expect(heading && refreshBox && downloadBox).toBeTruthy();
+    expect(refreshBox!.x).toBeGreaterThan(heading!.x + heading!.width);
+    expect(downloadBox!.x).toBeGreaterThan(refreshBox!.x);
+    expect(Math.abs((heading!.y + heading!.height / 2) - (refreshBox!.y + refreshBox!.height / 2))).toBeLessThan(2);
+  }
+  const previousRequests = requests;
+  await refresh.click();
+  await expect.poll(() => requests).toBe(previousRequests + 1);
 });
 
 test("downloads the complete catalog as CSV even when filters show only one movie", async ({ page }) => {
@@ -176,6 +203,7 @@ test("downloads the complete catalog as CSV even when filters show only one movi
   });
   await page.goto("/");
   await page.getByRole("button", { name: /My catalog/ }).click();
+  await page.getByRole("button", { name: "Filter your saved films" }).click();
   const filters = page.getByRole("form", { name: "Catalog filters" });
   await filters.getByLabel("Title contains", { exact: true }).fill("The Archive");
   await filters.getByRole("button", { name: "Apply filters" }).click();
@@ -312,7 +340,7 @@ test("legacy entries can explicitly add and edit multiple formats without changi
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("cover errors preserve direct title search and do not save or search automatically", async ({ page }) => {
+test("cover errors permit a typed retry and do not save or search automatically", async ({ page }) => {
   let searches = 0;
   let identifications = 0;
   await page.route("**/api/catalog", (route) => {
@@ -325,7 +353,7 @@ test("cover errors preserve direct title search and do not save or search automa
   });
   await page.route("**/api/chat", (route) => {
     searches++;
-    expect(route.request().postDataJSON()).toEqual({ action: "lookup", title: "Manual title" });
+    expect(route.request().postDataJSON()).toEqual({ action: "message", message: "Manual title" });
     return route.fulfill({ json: { sessionId: "test-session", text: "TMDB found no matches.", matches: [], movie: null, confirmationId: null, saved: false } });
   });
   await page.goto("/");
@@ -343,8 +371,9 @@ test("cover errors preserve direct title search and do not save or search automa
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "No readable movie title was identified." })).toBeVisible();
   expect(searches).toBe(0);
-  await page.getByRole("textbox", { name: "Message CineVault" }).fill("Manual title");
-  await page.getByRole("button", { name: "Find as film title" }).click();
+  await page.getByRole("textbox", { name: "Chat with CineVault" }).fill("Manual title");
+  await page.getByRole("button", { name: "Remove attachment" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("TMDB found no matches.", { exact: true })).toBeVisible();
   expect(searches).toBe(1);
 });
@@ -363,6 +392,12 @@ test("catalog filters combine criteria, warn about unknown metadata, clear corre
   await page.goto("/");
   await page.getByRole("button", { name: /My catalog/ }).click();
   await expect(page.locator("summary")).toHaveCount(3);
+  const toggle = page.getByRole("button", { name: "Filter your saved films" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByLabel("Genre", { exact: true })).toBeHidden();
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   const filters = page.getByRole("form", { name: "Catalog filters" });
   await filters.getByLabel("Genre", { exact: true }).fill("sci-fi");
   await filters.getByLabel("Actor", { exact: true }).fill("Actor 6");
@@ -373,8 +408,15 @@ test("catalog filters combine criteria, warn about unknown metadata, clear corre
   await filters.getByRole("button", { name: "Apply filters" }).click();
   await expect(page.locator("summary")).toHaveCount(1);
   await expect(page.locator("summary")).toContainText("The Archive");
-  await expect(page.getByText("1 of 3 saved films match.")).toBeVisible();
+  await expect(page.getByText("1 / 3", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 of 3 saved films match.")).toHaveClass("sr-only");
   await expect(page.getByRole("status").filter({ hasText: "1 additional film could not be fully evaluated" })).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByLabel("Genre", { exact: true })).toBeHidden();
+  await expect(page.getByText("1 / 3", { exact: true })).toBeVisible();
+  await toggle.click();
+  await expect(filters.getByLabel("Genre", { exact: true })).toHaveValue("sci-fi");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("button", { name: /My catalog/ }).click();
@@ -423,6 +465,7 @@ test("missing metadata updates only on explicit confirmed action and remains usa
   await expect(button).toHaveCount(0);
   await expect(page.getByText("Other saved details were preserved.", { exact: false })).toBeVisible();
   await expect(page.getByText(film.plot!)).toBeVisible();
+  await page.getByRole("button", { name: "Filter your saved films" }).click();
   await page.getByLabel("Actor", { exact: true }).fill("Actor 6");
   await page.getByRole("button", { name: "Apply filters" }).click();
   await expect(page.locator("summary")).toHaveCount(1);
@@ -512,6 +555,7 @@ test("saved awards distinguish Berlin outcomes and support filters without refre
   await expect(page.getByRole("link", { name: "Golden Bear", exact: true })).toHaveAttribute("href", "https://en.wikipedia.org/w/index.php?oldid=123");
   await expect(page.getByText(film.plot!, { exact: true })).toBeVisible();
   await expect(page.getByText("needs expanded awards coverage", { exact: false })).toHaveCount(0);
+  await page.getByRole("button", { name: "Filter your saved films" }).click();
   const filters = page.getByRole("form", { name: "Catalog filters" });
   await filters.getByLabel("Award organization / festival").selectOption("berlin");
   await filters.getByLabel("Award status").selectOption("nominated");
@@ -555,6 +599,7 @@ test("prose awards show only recorded prizes and never turn omissions into negat
   await expect(awards.getByText(nomination, { exact: true })).toHaveCount(0);
   await expect(awards.getByText(win, { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole("button", { name: "Filter your saved films" }).click();
   const filters = page.getByRole("form", { name: "Catalog filters" });
   await filters.getByLabel("Award organization / festival").selectOption("cannes");
   await filters.getByLabel("Award status").selectOption("won");
