@@ -15,7 +15,7 @@ export function catalogCsv(movies: CatalogMovie[]): string {
     "Genres", "Cast names", "Actors (JSON)", "Plot", "Plot shortened",
     "AI plot summary", "AI summary version", "AI summary fallback", "Awards (JSON)",
     "Award recognition (JSON)", "Award warning", "Wikidata ID", "Source URL",
-    "Poster path", "Fetched at", "Saved at",
+    "Poster path", "Fetched at", "Saved at", "Notes",
   ];
   const rows = movies.map((movie) => [
     movie.id, movie.libraryId, movie.tmdbId, movie.title, movie.originalTitle, movie.year,
@@ -25,7 +25,7 @@ export function catalogCsv(movies: CatalogMovie[]): string {
     movie.genres?.join("; "), movie.castNames?.join("; "), movie.actors, movie.plot, movie.plotShortened,
     movie.aiPlotSummary, movie.aiSummaryVersion, movie.aiSummaryFallback, movie.awards,
     movie.awardRecognition, movie.awardWarning, movie.wikidataId, movie.sourceUrl,
-    movie.posterPath, movie.fetchedAt, movie.savedAt,
+    movie.posterPath, movie.fetchedAt, movie.savedAt, movie.notes,
   ]);
   return "\uFEFF" + [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

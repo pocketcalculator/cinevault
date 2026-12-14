@@ -94,6 +94,32 @@ export async function saveMovie(movie: Movie, formats: Format[], dvdScreenFormat
   }
 }
 
+export async function importCatalog(movies: CatalogMovie[]): Promise<{ imported: number; skipped: number }> {
+  const collection = await catalogCollection();
+  let imported = 0;
+  let skipped = 0;
+  try {
+    for (const movie of movies) {
+      try {
+        const result = await collection.insertOne({
+          ...movie, ...movieKey(movie.tmdbId), _revision: randomUUID(),
+        });
+        if (!result.acknowledged) throw new Error("Unacknowledged insert");
+        imported++;
+      } catch (error) {
+        if (error instanceof MongoServerError && error.code === 11000 && await collection.findOne(movieKey(movie.tmdbId))) {
+          skipped++;
+        } else {
+          throw error;
+        }
+      }
+    }
+  } catch {
+    throw new AppError("The import could not be completed. Some films may have been imported; refresh your catalog before retrying.", 500);
+  }
+  return { imported, skipped };
+}
+
 export async function updateFormats(
   tmdbId: number, formats: Format[], expectedFormats: Format[] | null,
   screenUpdate?: { value: DvdScreenFormat | null; expected: DvdScreenFormat | null },
@@ -123,6 +149,22 @@ export async function updateFormats(
 export async function deleteMovie(tmdbId: number) {
   const result = await (await catalogCollection()).deleteOne(movieKey(tmdbId));
   if (!result.deletedCount) throw new AppError("This film is no longer in your catalog.", 404);
+}
+
+export async function updateNotes(tmdbId: number, notes: string, expectedNotes: string): Promise<CatalogMovie> {
+  const collection = await catalogCollection();
+  const existing = await collection.findOne(movieKey(tmdbId));
+  if (!existing) throw new AppError("This film is no longer in your catalog.", 404);
+  if ((existing.notes ?? "") !== expectedNotes) {
+    throw new AppError("The film's notes changed. Refresh the catalog and try again.", 409);
+  }
+  const updated = await collection.findOneAndUpdate(
+    { ...movieKey(tmdbId), _revision: existing._revision },
+    { $set: { notes, _revision: randomUUID() } },
+    { returnDocument: "after" },
+  );
+  if (!updated) return updateConflict(collection, tmdbId, "This film changed while its notes were updated. Refresh the catalog and try again.");
+  return publicMovie(updated);
 }
 
 export async function updateSearchMetadata(tmdbId: number): Promise<CatalogMovie> {

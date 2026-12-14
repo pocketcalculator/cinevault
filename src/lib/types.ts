@@ -78,4 +78,5 @@ export type CatalogMovie = Movie & {
   id: string;
   libraryId: string;
   savedAt: string;
+  notes?: string;
 };

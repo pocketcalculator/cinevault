@@ -1,8 +1,8 @@
 # CineVault
 
-CineVault is a single-user, chat-first film catalog for DVD, Blu-ray, VHS, and digital collections. Search by title, ask about your catalog, or photograph a case with your phone. Review the matching film and its details before adding it, record DVD presentation, and export your collection as CSV.
+CineVault is a single-user, chat-first film catalog for DVD, Blu-ray, VHS, and digital collections. Search by title, ask about your catalog, or photograph a case with your phone. Review the matching film and its details before adding it, record DVD presentation, and export or import your collection as CSV.
 
-The app runs locally using Next.js, React, and TypeScript. Docker Compose is the preferred way to run it, though a native Node.js and MongoDB installation also works. It uses TMDB for film metadata, Wikidata and Wikipedia for awards, MongoDB for saved films, and optionally Azure OpenAI through Microsoft Foundry for chat, cover identification, plots, and prose awards.
+The app runs locally using Next.js, React, and TypeScript. Docker Compose is the preferred way to run it, though a native Node.js and MongoDB installation also works. It uses TMDB for film metadata, Wikidata and Wikipedia for awards, MongoDB for saved films, and requires Azure OpenAI through Microsoft Foundry for chat and cover identification. Azure OpenAI is also used for AI-assisted plots and prose awards.
 
 **This is not an offline app:** lookup requires internet access. The current app is intended for local, single-user use and is not secured for public hosting.
 
@@ -10,13 +10,13 @@ The app runs locally using Next.js, React, and TypeScript. Docker Compose is the
 
 ### Docker Compose (preferred)
 
-Install [Docker Engine and Docker Compose](https://docs.docker.com/compose/install/) (Compose 2.30 or later), and obtain a [TMDB API Read Access Token](https://www.themoviedb.org/settings/api). Optionally configure a Microsoft Foundry Azure OpenAI deployment for AI features as described below.
+Install [Docker Engine and Docker Compose](https://docs.docker.com/compose/install/) (Compose 2.30 or later), obtain a [TMDB API Read Access Token](https://www.themoviedb.org/settings/api), and configure a Microsoft Foundry Azure OpenAI deployment as described below.
 
 ```bash
 cp .env.example .env.local
 ```
 
-Set `TMDB_READ_ACCESS_TOKEN` and any optional Azure OpenAI settings in `.env.local`. Compose reads this file as raw values: do not surround values with quotes. Then start the app:
+Set `TMDB_READ_ACCESS_TOKEN` and all three required Azure OpenAI settings in `.env.local`. Compose reads this file as raw values: do not surround values with quotes. Then start the app:
 
 ```bash
 docker compose up --build -d
@@ -36,7 +36,7 @@ After changing credentials, recreate the app container with `docker compose up -
 - Node.js 22.13 or later and npm.
 - A [TMDB API Read Access Token](https://www.themoviedb.org/settings/api). Use the read access token, not the shorter API key.
 - A running local MongoDB server, bound to loopback with persistent storage. The defaults are database `cinevault` and collection `movies`; the app creates a unique index on `libraryId` and `id`.
-- Optional: a Microsoft Foundry Azure OpenAI deployment that supports vision and function calling, such as GPT-4.1 mini. This enables conversational chat and cover identification as well as AI-assisted plots and prose awards.
+- A Microsoft Foundry Azure OpenAI deployment that supports vision and function calling, such as GPT-4.1 mini. The app requires it for conversational chat and cover identification, and also uses it for AI-assisted plots and prose awards.
 
 Install and start [MongoDB Community Server](https://www.mongodb.com/docs/manual/administration/install-community/) using its platform instructions. The default connection below assumes MongoDB is listening on `127.0.0.1:27017` without authentication; use an authenticated URI if your server requires one. Back up the database separately.
 
@@ -55,11 +55,11 @@ Set the following values in `.env.local`:
 | `MONGODB_URI` | MongoDB connection URI, e.g. `mongodb://127.0.0.1:27017` |
 | `MONGODB_DATABASE` | Database name; defaults to `cinevault` |
 | `MONGODB_COLLECTION` | Collection name; defaults to `movies` |
-| `AZURE_OPENAI_ENDPOINT` | Optional Azure OpenAI base URL ending in `/openai/v1/` |
-| `AZURE_OPENAI_API_KEY` | Optional Azure OpenAI key |
-| `AZURE_OPENAI_DEPLOYMENT_NAME` | Optional model **deployment name**, which may differ from the model name |
+| `AZURE_OPENAI_ENDPOINT` | Required Azure OpenAI base URL ending in `/openai/v1/` |
+| `AZURE_OPENAI_API_KEY` | Required Azure OpenAI key |
+| `AZURE_OPENAI_DEPLOYMENT_NAME` | Required model **deployment name**, which may differ from the model name |
 
-For Azure OpenAI, use the base URL, not the Foundry project endpoint or the full `/responses` URL. Endpoints on `.openai.azure.com` and `.services.ai.azure.com` are supported. Set all three Azure OpenAI variables to enable the AI features.
+For Azure OpenAI, use the base URL, not the Foundry project endpoint or the full `/responses` URL. Endpoints on `.openai.azure.com` and `.services.ai.azure.com` are supported. All three Azure OpenAI variables are required.
 
 Keep `.env.local` private and never commit it, put credentials in the client, or prefix them with `NEXT_PUBLIC_`. For a later move to Azure Cosmos DB for NoSQL, see [the migration guide](COSMOS-MIGRATION.md).
 
@@ -79,7 +79,7 @@ npm run build
 npm start
 ```
 
-Without Azure OpenAI, chat and cover identification are unavailable; you can still view and filter the saved catalog. Without TMDB, the saved catalog can still be viewed, but new film lookup cannot run. A database error is reported rather than silently using temporary local storage.
+CineVault's primary chat-first workflow requires a configured Azure OpenAI deployment; chat and cover identification cannot be used without it. Without TMDB, the saved catalog can still be viewed, but new film lookup cannot run. A database error is reported rather than silently using temporary local storage.
 
 ## Use CineVault
 
@@ -112,11 +112,15 @@ Saved films are snapshots and do not refresh automatically. To fill missing genr
 
 #### Export your catalog as CSV
 
-Select **Export CSV** beside **Refresh catalog** in **My catalog** to download `cinevault-catalog.csv`. The export reads the full saved collection, regardless of active filters, with one row per film. It includes formats, DVD presentation, film metadata, plots, awards, source links, and timestamps. Exporting does not modify the catalog, refresh metadata, or call AI services.
+Select **Export CSV** beside **Refresh catalog** in **My catalog** to download `cinevault-catalog.csv`. The export reads the full saved collection, regardless of active filters, with one row per film. It includes formats, DVD presentation, notes, film metadata, plots, awards, source links, and timestamps. Exporting does not modify the catalog, refresh metadata, or call AI services.
 
 The UTF-8 CSV can be opened in Excel, LibreOffice Calc, or other spreadsheet applications. Lists use semicolons; structured actor and award records are preserved in JSON columns. Missing values are blank, and an empty catalog produces a header-only file. Text that could be interpreted as a spreadsheet formula is prefixed with an apostrophe.
 
-**CSV export is not a restorable MongoDB backup.** The app does not import CSV files; back up the MongoDB data separately if you need to restore the application database.
+#### Import a catalog CSV
+
+Select **Import CSV** in **My catalog** and choose a UTF-8 CineVault export, optionally edited with the same columns. Files may contain up to 5,000 films and be at most 5 MB. Review the preview and select **Confirm import**. Films already in the catalog, identified by TMDB ID, are skipped and never overwritten. Invalid files are rejected before any films are imported; correct the reported rows and try again. Older exports without a Notes column are supported.
+
+The CSV format is not a lossless MongoDB backup: semicolon-separated lists, blank values, and spreadsheet-safety apostrophes can be ambiguous. Back up MongoDB separately for an exact restoration. Import uses saved CSV data without checking it against TMDB or refreshing metadata. If a database failure interrupts an import, some films may already be saved; refresh and retry to import the rest.
 
 ### Chat behavior
 
@@ -153,7 +157,7 @@ Awards cover selected Academy, BAFTA, Cannes, Venice, and Berlin categories wher
 | --- | --- |
 | Film lookup is not configured | Set `TMDB_READ_ACCESS_TOKEN` to the read access token, then restart the app. |
 | Catalog or database check fails | Verify MongoDB is running and accessible from the app, and check the URI, credentials, database and collection names. Existing duplicate `libraryId`/`id` pairs prevent creation of the required unique index. |
-| Chat or cover identification is unavailable | Set all three Azure OpenAI variables, verify the base URL and deployment name, and restart. You can still view and filter the saved catalog. |
+| Chat or cover identification is unavailable | Configure all three required Azure OpenAI variables, verify the base URL and deployment name, and restart. |
 | Azure content filter blocks a request | Try rephrasing the message or search the saved catalog using its filters. If cover identification is blocked, remove the attachment and try typing the title in chat. |
 | Film or award data is missing | Refine the title; TMDB search displays only its first page of matches. Sources may lack data. Older saved snapshots can be explicitly updated as described above. |
 

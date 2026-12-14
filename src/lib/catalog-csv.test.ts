@@ -14,7 +14,7 @@ const movie: CatalogMovie = {
   awards: [{ id: "award-1", name: "A Prize", status: "won" }],
   awardRecognition: { version: 1, checkedAt: "2026-01-01", complete: false, records: [] },
   awardWarning: "Incomplete", wikidataId: "Q1", sourceUrl: "https://www.themoviedb.org/movie/1",
-  posterPath: "/archive.jpg", fetchedAt: "2026-01-01", savedAt: "2026-01-02",
+  posterPath: "/archive.jpg", fetchedAt: "2026-01-01", savedAt: "2026-01-02", notes: "My copy",
 };
 
 function readRows(csv: string): string[][] {
@@ -42,7 +42,7 @@ describe("catalog CSV", () => {
       Genres: "Drama", "Cast names": "An Actor", Plot: movie.plot, "Plot shortened": "false",
       "AI plot summary": movie.aiPlotSummary, "AI summary version": "1", "AI summary fallback": "false",
       "Award warning": "Incomplete", "Wikidata ID": "Q1", "Source URL": movie.sourceUrl,
-      "Poster path": "/archive.jpg", "Fetched at": movie.fetchedAt, "Saved at": movie.savedAt,
+      "Poster path": "/archive.jpg", "Fetched at": movie.fetchedAt, "Saved at": movie.savedAt, Notes: movie.notes,
     });
     expect(JSON.parse(record["Actors (JSON)"])).toEqual(movie.actors);
     expect(JSON.parse(record["Awards (JSON)"])).toEqual(movie.awards);

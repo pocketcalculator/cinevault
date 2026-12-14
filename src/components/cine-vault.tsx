@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import type { CatalogMovie, MovieMatch } from "@/lib/types";
@@ -37,6 +37,31 @@ function FormatEditor({ entry, busy, onUpdate }: {
   );
 }
 
+function NotesEditor({ entry, busy, onUpdate }: {
+  entry: CatalogMovie;
+  busy: boolean;
+  onUpdate: (entry: CatalogMovie, notes: string) => Promise<void>;
+}) {
+  const [notes, setNotes] = useState(entry.notes ?? "");
+  const id = `notes-${entry.id}`;
+  return (
+    <div className="catalog-notes">
+      <label htmlFor={id}>Notes</label>
+      <textarea
+        id={id}
+        value={notes}
+        onChange={(event) => setNotes(event.target.value)}
+        maxLength={500}
+        rows={4}
+        disabled={busy}
+        aria-describedby={`${id}-limit`}
+      />
+      <p className="small muted" id={`${id}-limit`}>Plain text only. {notes.length}/500 characters.</p>
+      <button className="secondary" disabled={busy || notes === (entry.notes ?? "")} onClick={() => void onUpdate(entry, notes)}>Save notes</button>
+    </div>
+  );
+}
+
 export default function CineVault() {
   const [catalog, setCatalog] = useState<CatalogMovie[]>([]);
   const [busy, setBusy] = useState(false);
@@ -48,6 +73,10 @@ export default function CineVault() {
   const [catalogFilters, setCatalogFilters] = useState<CatalogFilters>({});
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importPreview, setImportPreview] = useState<{ total: number; toImport: number; skipped: number } | null>(null);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,6 +128,59 @@ export default function CineVault() {
       setError(error instanceof Error ? error.message : "Could not export your catalog. Please try again.");
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function checkImport(file: File) {
+    setImportFile(null);
+    setImportPreview(null);
+    setImportErrors([]);
+    setError("");
+    setNotice("");
+    if (file.size > 5 * 1024 * 1024) {
+      setImportErrors(["CSV files must be 5 MB or smaller."]);
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await api<{ valid: boolean; total: number; toImport: number; skipped: number; errors?: string[] }>("/api/catalog/import", {
+        method: "POST", headers: { "Content-Type": "text/csv" }, body: file,
+      });
+      if (!result.valid) {
+        setImportErrors(result.errors ?? ["The CSV is invalid."]);
+        return;
+      }
+      setImportFile(file);
+      setImportPreview(result);
+    } catch (error) {
+      setImportErrors([error instanceof Error ? error.message : "Could not check the CSV."]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmImport() {
+    if (!importFile || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ valid: boolean; imported: number; skipped: number; errors?: string[] }>("/api/catalog/import?confirm=1", {
+        method: "POST", headers: { "Content-Type": "text/csv" }, body: importFile,
+      });
+      if (!result.valid) {
+        setImportPreview(null);
+        setImportErrors(result.errors ?? ["The CSV is invalid."]);
+        return;
+      }
+      setImportFile(null);
+      setImportPreview(null);
+      setNotice(`Imported ${result.imported} film${result.imported === 1 ? "" : "s"}; skipped ${result.skipped} already in your catalog.`);
+      await refreshCatalog();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not complete the import. Refresh your catalog before retrying.");
+      await refreshCatalog();
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -161,6 +243,26 @@ export default function CineVault() {
     }
   }
 
+  async function updateNotes(entry: CatalogMovie, notes: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { movie } = await api<{ movie: CatalogMovie }>("/api/catalog/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tmdbId: entry.tmdbId, notes, expectedNotes: entry.notes ?? "" }),
+      });
+      setCatalog((current) => current.map((film) => film.tmdbId === movie.tmdbId ? movie : film));
+      setNotice(`Notes saved for ${movie.title}.`);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save notes.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const filteredCatalog = filterCatalog(catalog, catalogFilters);
   const missingMetadataCount = catalog.filter(needsSearchMetadata).length;
 
@@ -202,6 +304,19 @@ export default function CineVault() {
                     <path d="M21 20v-5h-5" />
                   </svg>
                 </button>
+                <input ref={importInput} type="file" accept=".csv,text/csv" hidden
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void checkImport(file);
+                  }} />
+                <button className="secondary" type="button" aria-label="Import CSV" title="Import CSV" onClick={() => importInput.current?.click()} disabled={catalogLoading || busy}>
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 16V4" />
+                    <path d="m7 9 5-5 5 5" />
+                    <path d="M5 17v3h14v-3" />
+                  </svg>
+                </button>
                 <button className="secondary" type="button" aria-label={exporting ? "Exporting..." : "Export CSV"} title={exporting ? "Exporting..." : "Export CSV"} onClick={() => void exportCatalog()} disabled={catalogLoading || busy || exporting}>
                   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M12 3v12" />
@@ -211,6 +326,21 @@ export default function CineVault() {
                 </button>
               </div>
             </div>
+            {importErrors.length > 0 && (
+              <div className="notice error" role="alert">
+                <p>Import not started. Please correct the CSV and try again.</p>
+                <ul>{importErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+              </div>
+            )}
+            {importPreview && (
+              <section className="catalog-import-preview" aria-label="Import preview">
+                <h3>Import preview</h3>
+                <p>{importPreview.total} films in {importFile?.name}: {importPreview.toImport} to import, {importPreview.skipped} already in your catalog and will be skipped.</p>
+                <p className="small muted">Existing entries will not be changed. Counts may change if the catalog changes before import.</p>
+                <button type="button" onClick={() => void confirmImport()} disabled={busy || importPreview.toImport === 0}>Confirm import</button>{" "}
+                <button className="secondary" type="button" disabled={busy} onClick={() => { setImportFile(null); setImportPreview(null); }}>Cancel</button>
+              </section>
+            )}
             {catalogError ? (
               <p className="notice error" role="alert">{catalogError}</p>
             ) : catalogLoading ? (
@@ -262,7 +392,7 @@ export default function CineVault() {
                         {needsSearchMetadata(entry) && (
                           <button className="secondary" disabled={busy} onClick={() => updateMetadata(entry)}>Update searchable metadata</button>
                         )}
-                        {" "}
+                        <NotesEditor key={entry.notes ?? ""} entry={entry} busy={busy} onUpdate={updateNotes} />
                         <button className="secondary danger" disabled={busy} onClick={() => removeMovie(entry)}>Remove from catalog</button>
                       </div>
                     </details>

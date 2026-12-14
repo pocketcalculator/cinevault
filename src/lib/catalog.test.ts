@@ -20,7 +20,7 @@ vi.mock("mongodb", async (importOriginal) => ({
     db() { return { collection: () => mocks }; }
   },
 }));
-import { deleteMovie, findCatalogMovie, listCatalog, saveMovie, updateAwards, updateFormats, updateSearchMetadata } from "./catalog";
+import { deleteMovie, findCatalogMovie, importCatalog, listCatalog, saveMovie, updateAwards, updateFormats, updateNotes, updateSearchMetadata } from "./catalog";
 import { getSearchMetadata } from "./movies";
 import { getAwards } from "./awards";
 import { AWARDS } from "./types";
@@ -88,6 +88,50 @@ describe("MongoDB catalog", () => {
     await deleteMovie(7);
     expect(mocks.deleteOne).toHaveBeenCalledWith(key);
     await expect(deleteMovie(7)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("imports new snapshots and skips duplicate IDs without modifying existing films", async () => {
+    mocks.insertOne
+      .mockResolvedValueOnce({ acknowledged: true })
+      .mockRejectedValueOnce(new MongoServerError({ message: "duplicate", code: 11000 }));
+    const other = { ...legacy, id: "tmdb-8", tmdbId: 8, notes: "Imported" };
+    expect(await importCatalog([other, legacy])).toEqual({ imported: 1, skipped: 1 });
+    expect(mocks.insertOne).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...other, _revision: expect.any(String) }));
+    expect(mocks.findOne).toHaveBeenCalledWith(key);
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("reports possible partial imports when a database write fails", async () => {
+    mocks.insertOne.mockResolvedValueOnce({ acknowledged: true }).mockRejectedValueOnce(new Error("provider details"));
+    await expect(importCatalog([legacy, { ...legacy, tmdbId: 8 }])).rejects.toThrow("Some films may have been imported");
+  });
+
+  it("adds, edits, and clears notes without replacing saved film details", async () => {
+    const notes = "First pressing.\n<b>Keep this as plain text.</b>";
+    mocks.findOneAndUpdate.mockResolvedValueOnce({ ...stored, notes });
+    expect(await updateNotes(7, notes, "")).toEqual({ ...legacy, notes });
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
+      { ...key, _revision: "v1" },
+      { $set: { notes, _revision: expect.any(String) } },
+      { returnDocument: "after" },
+    );
+    mocks.findOne.mockResolvedValue({ ...stored, notes });
+    await updateNotes(7, "Revised notes", notes);
+    expect(mocks.findOneAndUpdate.mock.lastCall?.[1].$set.notes).toBe("Revised notes");
+    await updateNotes(7, "", notes);
+    expect(mocks.findOneAndUpdate.mock.lastCall?.[1].$set.notes).toBe("");
+  });
+
+  it("rejects stale notes and concurrent updates without recreating a deleted film", async () => {
+    mocks.findOne.mockResolvedValueOnce({ ...stored, notes: "Changed elsewhere" });
+    await expect(updateNotes(7, "My edit", "")).rejects.toMatchObject({ status: 409 });
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
+    mocks.findOneAndUpdate.mockResolvedValue(null);
+    await expect(updateNotes(7, "My edit", "")).rejects.toMatchObject({ status: 409 });
+    mocks.findOne.mockResolvedValueOnce(stored).mockResolvedValueOnce(null);
+    await expect(updateNotes(7, "My edit", "")).rejects.toMatchObject({ status: 404 });
+    mocks.findOne.mockResolvedValueOnce(null);
+    await expect(updateNotes(7, "My edit", "")).rejects.toMatchObject({ status: 404 });
   });
 
   it("persists reviewed DVD screen metadata and does not silently replace it on duplicate saves", async () => {

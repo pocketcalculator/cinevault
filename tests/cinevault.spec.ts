@@ -20,6 +20,29 @@ const candidates = [
   { tmdbId: 2, title: "The Archive", originalTitle: "The Archive", year: 2020 },
 ];
 
+test("places the brand at the upper right with the tagline underneath", async ({ page }) => {
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { movies: [] } }));
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/");
+
+    const header = page.locator(".site-header");
+    const brand = page.getByRole("link", { name: "CineVault home" });
+    const tagline = page.getByText("Your personal film archive", { exact: true });
+    await expect(brand).toBeVisible();
+    await expect(tagline).toBeVisible();
+
+    const headerBox = await header.boundingBox();
+    const brandBox = await brand.boundingBox();
+    const taglineBox = await tagline.boundingBox();
+    if (!headerBox || !brandBox || !taglineBox) throw new Error("Header content is not laid out.");
+    expect(brandBox.x).toBeGreaterThan(headerBox.x + headerBox.width / 2);
+    expect(taglineBox.y).toBeGreaterThanOrEqual(brandBox.y + brandBox.height + 4);
+    expect(taglineBox.x + taglineBox.width).toBeCloseTo(brandBox.x + brandBox.width, 0);
+  }
+});
+
 async function mockFilmChat(page: Page, movie: Movie, onSave: (formats: Format[]) => CatalogMovie, ambiguous = false) {
   let suggestedFormat: string | null = null;
   await page.route("**/api/chat", (route) => {
@@ -165,17 +188,23 @@ test("catalog action icons stay aligned and refresh the catalog", async ({ page 
   await page.goto("/");
   await page.getByRole("button", { name: /My catalog/ }).click();
   const refresh = page.getByRole("button", { name: "Refresh catalog" });
+  const upload = page.getByRole("button", { name: "Import CSV" });
   const download = page.getByRole("button", { name: "Export CSV" });
   await expect(refresh).toBeEnabled();
-  for (const width of [375, 1024]) {
+  for (const width of [320, 375, 1024]) {
     await page.setViewportSize({ width, height: 812 });
     const heading = await page.getByText("The collection", { exact: true }).boundingBox();
     const refreshBox = await refresh.boundingBox();
+    const uploadBox = await upload.boundingBox();
     const downloadBox = await download.boundingBox();
-    expect(heading && refreshBox && downloadBox).toBeTruthy();
+    expect(heading && refreshBox && uploadBox && downloadBox).toBeTruthy();
     expect(refreshBox!.x).toBeGreaterThan(heading!.x + heading!.width);
-    expect(downloadBox!.x).toBeGreaterThan(refreshBox!.x);
+    expect(uploadBox!.x).toBeGreaterThan(refreshBox!.x);
+    expect(downloadBox!.x).toBeGreaterThan(uploadBox!.x);
+    expect(uploadBox!.y).toBe(refreshBox!.y);
+    expect(downloadBox!.y).toBe(refreshBox!.y);
     expect(Math.abs((heading!.y + heading!.height / 2) - (refreshBox!.y + refreshBox!.height / 2))).toBeLessThan(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   const previousRequests = requests;
   await refresh.click();

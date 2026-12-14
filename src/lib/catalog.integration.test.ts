@@ -8,10 +8,12 @@ vi.mock("./movies", () => ({ getSearchMetadata: vi.fn() }));
 vi.mock("./awards", async (importOriginal) => ({
   ...await importOriginal<typeof import("./awards")>(), getAwards: vi.fn(),
 }));
-import { deleteMovie, findCatalogMovie, listCatalog, saveMovie, updateAwards, updateFormats, updateSearchMetadata } from "./catalog";
+import { deleteMovie, findCatalogMovie, importCatalog, listCatalog, saveMovie, updateAwards, updateFormats, updateSearchMetadata } from "./catalog";
 import { getSearchMetadata } from "./movies";
 import { getAwards } from "./awards";
 import { AWARDS } from "./types";
+import { catalogCsv } from "./catalog-csv";
+import { POST as importRequest } from "@/app/api/catalog/import/route";
 
 const uri = process.env.MONGODB_TEST_URI;
 const database = `cinevault_test_${randomUUID().replaceAll("-", "")}`;
@@ -74,5 +76,33 @@ describe.skipIf(!uri)("MongoDB integration", () => {
     });
     await expect(updateAwards(7)).rejects.toMatchObject({ status: 409 });
     expect((await findCatalogMovie(7))?.formats).toEqual(["vhs"]);
+  });
+
+  it("persists imports and skips existing IDs without overwriting their notes or metadata", async () => {
+    await movies.deleteMany({});
+    const saved = await saveMovie(film, ["dvd"]);
+    const imported = { ...film, tmdbId: 8, id: "tmdb-8", title: "Imported", notes: "My notes", formats: ["vhs"] as const };
+    expect(await importCatalog([{ ...film, title: "Replacement" }, { ...imported, formats: [...imported.formats] }]))
+      .toEqual({ imported: 1, skipped: 1 });
+    expect(await findCatalogMovie(7)).toEqual(saved);
+    expect(await findCatalogMovie(8)).toMatchObject({ title: "Imported", notes: "My notes", formats: ["vhs"] });
+    expect(await importCatalog([{ ...imported, formats: [...imported.formats] }])).toEqual({ imported: 0, skipped: 1 });
+  });
+
+  it("validates, previews, and imports an exported CSV through the route into MongoDB", async () => {
+    await movies.deleteMany({});
+    const saved = await saveMovie(film, ["dvd"]);
+    const other = { ...film, id: "tmdb-8", tmdbId: 8, notes: "Saved note", title: "Imported" };
+    const csv = catalogCsv([saved, other]);
+    const request = (content: string, confirm = false) => new Request(`http://localhost:3000/api/catalog/import${confirm ? "?confirm=1" : ""}`, {
+      method: "POST", headers: { Origin: "http://localhost:3000", "Content-Type": "text/csv" }, body: content,
+    });
+    expect(await (await importRequest(request(csv))).json()).toEqual({ valid: true, total: 2, toImport: 1, skipped: 1 });
+    expect(await findCatalogMovie(8)).toBeNull();
+    expect(await (await importRequest(request(catalogCsv([saved, saved]), true))).json()).toMatchObject({ valid: false });
+    expect(await findCatalogMovie(8)).toBeNull();
+    expect(await (await importRequest(request(csv, true))).json()).toEqual({ valid: true, imported: 1, skipped: 1 });
+    expect(await findCatalogMovie(8)).toMatchObject({ title: "Imported", notes: "Saved note" });
+    expect(await findCatalogMovie(7)).toEqual(saved);
   });
 });
